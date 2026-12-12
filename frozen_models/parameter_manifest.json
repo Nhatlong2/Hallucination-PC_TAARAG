@@ -1,0 +1,73 @@
+{
+  "manifest_version": "1.0.1",
+  "competition": "AI4Industry Challenge 2026",
+  "max_allowed_parameters": 7000000000,
+  "stack_profile": "stack_b",
+  "strict_raw_mode_default": true,
+  "audit_note": "Stack B competition checkpoint with merged BF16 FT-V2. Model SHA-256 is pinned to the verified Google Drive backup.",
+  "components": [
+    {
+      "component": "main_reasoning_agent",
+      "model_name": "Qwen/Qwen3-4B-Instruct-2507-ft-v2",
+      "revision": "ft-v2-l4-merged",
+      "local_path": "/models/Qwen3-4B-Instruct-2507-ft-v2",
+      "is_neural": true,
+      "quantization_runtime": "bf16",
+      "adapter_state": "merged",
+      "license": "Apache-2.0",
+      "expected_sha256": {
+        "model.safetensors": "74add1b4c2bd84395275d682c513754682cdbd2d175e4a6229531ddf6dd783fc"
+      },
+      "estimated_unique_parameters": 4022468096,
+      "estimated_raw_stored_parameters": 4022468096,
+      "verification_status": "VERIFIED_LOCAL",
+      "adapter_path": null
+    },
+    {
+      "component": "embedding_model",
+      "model_name": "BAAI/bge-m3",
+      "revision": "5617a9f61b028005a4858fdac845db406aefb181",
+      "local_path": "/models/bge-m3",
+      "auxiliary_weight_files": [],
+      "is_neural": true,
+      "quantization_runtime": "fp16",
+      "adapter_state": "none",
+      "license": "MIT",
+      "expected_sha256": {
+        "pytorch_model.bin": "b5e0ce3470abf5ef3831aa1bd5553b486803e83251590ab7ff35a117cf6aad38"
+      },
+      "estimated_unique_parameters": 567754752,
+      "estimated_raw_stored_parameters": 567754752,
+      "verification_status": "VERIFIED_LOCAL"
+    },
+    {
+      "component": "reranker_model",
+      "model_name": "BAAI/bge-reranker-v2-m3",
+      "revision": "953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e",
+      "local_path": "/models/bge-reranker-v2-m3",
+      "is_neural": true,
+      "quantization_runtime": "fp16",
+      "adapter_state": "none",
+      "license": "Apache-2.0",
+      "expected_sha256": {
+        "model.safetensors": "d9e3e081faff1eefb84019509b2f5558fd74c1a05a2c7db22f74174fcedb5286"
+      },
+      "estimated_unique_parameters": 567755777,
+      "estimated_raw_stored_parameters": 567755777,
+      "verification_status": "VERIFIED_LOCAL"
+    },
+    {
+      "component": "sparse_retrieval_bm25",
+      "model_name": "rank-bm25-okapi",
+      "revision": "0.2.2",
+      "local_path": "/data/index/bm25",
+      "is_neural": false,
+      "quantization_runtime": "none",
+      "adapter_state": "none",
+      "license": "Apache-2.0",
+      "estimated_unique_parameters": 0,
+      "estimated_raw_stored_parameters": 0,
+      "verification_status": "NON_NEURAL_VERIFIED"
+    }
+  ]
+}

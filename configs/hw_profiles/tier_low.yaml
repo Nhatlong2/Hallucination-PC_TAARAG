@@ -1,0 +1,25 @@
+# PC-TAARAG — Hardware Profile: TIER_LOW (12-16 GB VRAM, e.g., T4 / RTX 3060 / 4060Ti)
+# Reference: docs/DEPLOYMENT_GUIDE.md §1 (Single-LLM Stack B, INT4/GGUF; full 4.022B param count preserved)
+
+profile_name: TIER_LOW
+description: "Low-VRAM GPU profile (12-19.99 GB VRAM, e.g., T4/RTX 3060/4060Ti) defaulting to llama-server GGUF Q4_K_M/Q5_K_M (docker-compose.llama.yml) with CPU RAG; optional vLLM AWQ INT4 override supported."
+min_vram_gb: 12.0
+min_ram_gb: 16.0
+llm_engine: llama-server
+fallback_llm_engine: vllm
+weight_precision: gguf_q4_k_m
+fallback_weight_precision: awq_int4
+max_model_len: 8192
+gpu_memory_utilization: 0.55
+embedding_device: cpu
+embedding_dtype: fp32
+reranker_device: cpu
+reranker_dtype: fp32
+allowed_stacks:
+  - stack_b
+default_stack: stack_b
+overrides:
+  llm:
+    tool_call_parser: jinja
+  verifier:
+    enabled: false

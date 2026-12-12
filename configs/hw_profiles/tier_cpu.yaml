@@ -1,0 +1,29 @@
+# PC-TAARAG — Hardware Profile: TIER_CPU_FALLBACK (< 8 GB VRAM or CUDA failure)
+# Reference: docs/DEPLOYMENT_GUIDE.md §1 (Emergency graceful degradation: max_steps=2, rerank_top_k=3, verifier off)
+
+profile_name: TIER_CPU_FALLBACK
+description: "Emergency CPU fallback profile (< 8 GB VRAM or CUDA failure) using llama-server GGUF Q4_K_M with degraded budget."
+min_vram_gb: 0.0
+min_ram_gb: 16.0
+llm_engine: llama-server
+fallback_llm_engine: null
+weight_precision: gguf_q4_k_m
+fallback_weight_precision: null
+max_model_len: 8192
+gpu_memory_utilization: 0.0
+embedding_device: cpu
+embedding_dtype: fp32
+reranker_device: cpu
+reranker_dtype: fp32
+allowed_stacks:
+  - stack_b
+default_stack: stack_b
+overrides:
+  llm:
+    tool_call_parser: jinja
+  budget:
+    max_steps: 2
+  retrieval:
+    rerank_top_k: 3
+  verifier:
+    enabled: false

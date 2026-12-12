@@ -1,0 +1,127 @@
+# PC-TAARAG — Production Offline Stack (M7-T01 / DEPLOYMENT_GUIDE.md §4, ADR-009)
+#
+# 2 services on an ISOLATED network (internal: true => zero routing to the Internet):
+#   local-llm-server : vLLM (Qwen3-4B-Instruct-2507-ft-v2, Hermes tool parser) — TIER_HIGH / TIER_MID
+#   pc-taarag-app    : PC-TAARAG runtime (RAG + bounded agent loop + 14 P0 tools), strict <= 7B
+#
+# Profile switching (< 2 minutes on competition day):
+#   python scripts/select_hw_profile.py --write-env .env.hw --format command
+#   docker compose -f docker-compose.offline.yml --env-file .env.hw up -d
+# TIER_LOW / TIER_CPU_FALLBACK use docker-compose.llama.yml / docker-compose.cpu.yml instead.
+#
+# Optional Local HTTP API (OQ-04): docker compose -f docker-compose.offline.yml --profile http up -d
+# (listens on the internal network only; NO ports are ever published to the host).
+#
+# Only strict-7B eligible stacks (Stack B default; C/D/E on TIER_HIGH). Stack A is FORBIDDEN.
+
+name: pc-taarag-offline
+
+x-offline-env: &offline-env
+  HF_HUB_OFFLINE: "1"
+  TRANSFORMERS_OFFLINE: "1"
+  HF_DATASETS_OFFLINE: "1"
+  VLLM_DO_NOT_TRACK: "1"
+  DO_NOT_TRACK: "1"
+  TOKENIZERS_PARALLELISM: "false"
+
+x-app-common: &app-common
+  image: ${PC_TAARAG_APP_IMAGE:-pc-taarag/app-offline:1.0.0}
+  restart: unless-stopped
+  depends_on:
+    local-llm-server:
+      condition: service_healthy
+  networks:
+    - offline_internal
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: 1
+            capabilities: [gpu]
+  volumes:
+    - ./frozen_models:/models:ro
+    - ${PC_TAARAG_INDEX_HOST_DIR:-./data/frozen_index}:/data/index:ro
+    - ./competition_io:/io:rw
+    - ./logs:/logs:rw
+  environment: &app-env
+    <<: *offline-env
+    PC_TAARAG_ENV: competition
+    PC_TAARAG_TOOL_MODE: real
+    PC_TAARAG_HW_PROFILE: ${PC_TAARAG_HW_PROFILE:-TIER_MID}
+    PC_TAARAG_LLM_ENGINE: ${PC_TAARAG_LLM_ENGINE:-vllm}
+    LLM_BASE_URL: http://local-llm-server:8000/v1
+    PARAMETER_MANIFEST: ${PARAMETER_MANIFEST:-/models/parameter_manifest.json}
+    PC_TAARAG_CONFIG: ${PC_TAARAG_CONFIG:-/app/configs/competition_ft_v2.yaml}
+    PC_TAARAG_PIPELINE_MODE: ${PC_TAARAG_PIPELINE_MODE:-adaptive_fast_path_off}
+
+services:
+  local-llm-server:
+    image: ${PC_TAARAG_LLM_IMAGE:-pc-taarag/vllm-offline:1.0.0}
+    container_name: pc-taarag-llm
+    restart: unless-stopped
+    networks:
+      - offline_internal
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ./frozen_models:/models:ro
+    environment:
+      <<: *offline-env
+    command: >
+      --model ${LLM_MODEL_DIR:-/models/Qwen3-4B-Instruct-2507-ft-v2}
+      --served-model-name main-agent
+      --host 0.0.0.0
+      --port 8000
+      --dtype bfloat16
+      --max-model-len ${VLLM_MAX_MODEL_LEN:-16384}
+      --gpu-memory-utilization ${VLLM_GPU_MEMORY_UTILIZATION:-0.65}
+      --enable-prefix-caching
+      --enable-auto-tool-choice
+      --tool-call-parser hermes
+      --seed 42
+      ${VLLM_EXTRA_ARGS:-}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 45s
+
+  # Batch standby: entrypoint runs the 5-step boot gate, then idles so the operator can run
+  #   docker exec pc-taarag-app python /app/scripts/run_batch.py --input /io/in.jsonl --output /io/out.jsonl
+  pc-taarag-app:
+    <<: *app-common
+    container_name: pc-taarag-app
+    command: ["tail", "-f", "/dev/null"]
+
+  # Optional Local HTTP API (GET /health, POST /predict) for BTC REST evaluation (OQ-04).
+  pc-taarag-http:
+    <<: *app-common
+    container_name: pc-taarag-http
+    profiles: ["http"]
+    environment:
+      <<: *app-env
+      PC_TAARAG_HTTP_HOST: 0.0.0.0
+      PC_TAARAG_HTTP_PORT: "8080"
+    command: ["python", "-m", "src.adapters.http_server"]
+
+networks:
+  offline_internal:
+    driver: bridge
+    internal: true # KHÓA HOÀN TOÀN ROUTING RA INTERNET!

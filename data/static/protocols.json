@@ -1,0 +1,296 @@
+{
+  "schema_version": "1.0.0",
+  "source_note": "Open standards reference table (IANA / IEEE / IEC / ISO / RFC) aligned with industrial networking terminology (Hoang Minh Son, 2006). Zero neural parameters.",
+  "protocols": [
+    {
+      "protocol": "10BASE-T",
+      "aliases": ["10Base-T", "10BASET", "IEEE 802.3i"],
+      "osi_layers": ["Physical (L1)", "Data Link (L2)"],
+      "default_ports": [],
+      "port_numbers": [],
+      "physical_medium": "Twisted-pair copper (UTP Cat3/Cat5, max 100 m per segment, 10 Mbps)",
+      "access_method": "CSMA/CD (Star topology via Hub/Switch)",
+      "source_provenance": "IEEE 802.3i"
+    },
+    {
+      "protocol": "10BASE2",
+      "aliases": ["10Base2", "Thinnet", "Thin Ethernet", "IEEE 802.3a"],
+      "osi_layers": ["Physical (L1)", "Data Link (L2)"],
+      "default_ports": [],
+      "port_numbers": [],
+      "physical_medium": "Thin coaxial cable RG-58 (50 Ohm, BNC connectors, max 185 m, 10 Mbps)",
+      "access_method": "CSMA/CD (Linear Bus topology)",
+      "source_provenance": "IEEE 802.3a"
+    },
+    {
+      "protocol": "10BASE5",
+      "aliases": ["10Base5", "Thicknet", "Thick Ethernet", "IEEE 802.3"],
+      "osi_layers": ["Physical (L1)", "Data Link (L2)"],
+      "default_ports": [],
+      "port_numbers": [],
+      "physical_medium": "Thick coaxial cable RG-8 (50 Ohm, max 500 m, 10 Mbps)",
+      "access_method": "CSMA/CD (Linear Bus topology)",
+      "source_provenance": "IEEE 802.3"
+    },
+    {
+      "protocol": "100BASE-TX",
+      "aliases": ["100Base-TX", "Fast Ethernet", "IEEE 802.3u"],
+      "osi_layers": ["Physical (L1)", "Data Link (L2)"],
+      "default_ports": [],
+      "port_numbers": [],
+      "physical_medium": "Twisted-pair copper (UTP/STP Cat5, max 100 m, 100 Mbps)",
+      "access_method": "CSMA/CD (Half-Duplex) or Full-Duplex Switched Star",
+      "source_provenance": "IEEE 802.3u"
+    },
+    {
+      "protocol": "Token Ring",
+      "aliases": ["IEEE 802.5", "Token-Ring"],
+      "osi_layers": ["Physical (L1)", "Data Link (L2)"],
+      "default_ports": [],
+      "port_numbers": [],
+      "physical_medium": "Shielded/Unshielded Twisted Pair (4 Mbps / 16 Mbps, MAU physical star)",
+      "access_method": "Deterministic Token Passing (Logical Ring topology)",
+      "source_provenance": "IEEE 802.5"
+    },
+    {
+      "protocol": "PROFIBUS-DP",
+      "aliases": ["PROFIBUS DP", "Profibus-DP", "DP", "PROFIBUS"],
+      "osi_layers": ["Physical (L1)", "Data Link (L2)", "Application (L7)"],
+      "default_ports": [],
+      "port_numbers": [],
+      "physical_medium": "RS-485 shielded twisted pair (9.6 kbps to 12 Mbps; 100 m at 12 Mbps; max 32 nodes/segment) or fiber optic",
+      "access_method": "Hybrid: Token Passing between Masters + Master-Slave polling",
+      "source_provenance": "IEC 61158 / IEC 61784"
+    },
+    {
+      "protocol": "PROFIBUS-PA",
+      "aliases": ["PROFIBUS PA", "Profibus-PA"],
+      "osi_layers": ["Physical (L1)", "Data Link (L2)", "Application (L7)"],
+      "default_ports": [],
+      "port_numbers": [],
+      "physical_medium": "MBP (Manchester Bus Powered, IEC 61158-2, 31.25 kbps, intrinsic safety Ex)",
+      "access_method": "Hybrid: Token Passing between Masters + Master-Slave polling",
+      "source_provenance": "IEC 61158-2 / IEC 61784"
+    },
+    {
+      "protocol": "PROFIBUS-FMS",
+      "aliases": ["PROFIBUS FMS", "Profibus-FMS"],
+      "osi_layers": ["Physical (L1)", "Data Link (L2)", "Application (L7)"],
+      "default_ports": [],
+      "port_numbers": [],
+      "physical_medium": "RS-485 shielded twisted pair or fiber optic",
+      "access_method": "Token Passing between Masters + Client-Server / Master-Slave",
+      "source_provenance": "IEC 61158 / EN 50170"
+    },
+    {
+      "protocol": "CAN",
+      "aliases": ["CAN Bus", "Controller Area Network", "CAN 2.0", "CANopen", "ISO 11898"],
+      "osi_layers": ["Physical (L1)", "Data Link (L2)"],
+      "default_ports": [],
+      "port_numbers": [],
+      "physical_medium": "Differential twisted pair (120 Ohm termination, up to 1 Mbps at 40 m)",
+      "access_method": "CSMA/CA (CSMA/CR) with non-destructive bitwise arbitration by message ID",
+      "source_provenance": "ISO 11898"
+    },
+    {
+      "protocol": "Modbus RTU",
+      "aliases": ["Modbus-RTU", "Modbus Serial", "Modbus"],
+      "osi_layers": ["Physical (L1)", "Data Link (L2)", "Application (L7)"],
+      "default_ports": [],
+      "port_numbers": [],
+      "physical_medium": "Serial RS-485 (2-wire/4-wire) or RS-232 (binary encoding, CRC-16 check)",
+      "access_method": "Master-Slave (Client-Server) polling",
+      "source_provenance": "Modbus Organization / IEC 61158"
+    },
+    {
+      "protocol": "Modbus ASCII",
+      "aliases": ["Modbus-ASCII"],
+      "osi_layers": ["Physical (L1)", "Data Link (L2)", "Application (L7)"],
+      "default_ports": [],
+      "port_numbers": [],
+      "physical_medium": "Serial RS-485 or RS-232 (readable ASCII hex characters, LRC check)",
+      "access_method": "Master-Slave polling",
+      "source_provenance": "Modbus Organization"
+    },
+    {
+      "protocol": "Modbus/TCP",
+      "aliases": ["Modbus TCP", "Modbus-TCP", "ModbusTCP"],
+      "osi_layers": ["Application (L7)"],
+      "default_ports": ["TCP 502"],
+      "port_numbers": [502],
+      "physical_medium": "Ethernet (IEEE 802.3)",
+      "access_method": "Client-Server over TCP/IP (MBAP header + PDU)",
+      "source_provenance": "IANA / IEC 61158"
+    },
+    {
+      "protocol": "AS-i",
+      "aliases": ["AS-Interface", "ASI", "Actuator Sensor Interface", "ASi"],
+      "osi_layers": ["Physical (L1)", "Data Link (L2)"],
+      "default_ports": [],
+      "port_numbers": [],
+      "physical_medium": "Unshielded 2-wire yellow profile cable (data + 30V DC power, APM modulation, max 100 m without repeater, 167 kbps)",
+      "access_method": "Single Master-Slave cyclic polling (max 31 standard / 62 extended slaves)",
+      "source_provenance": "IEC 62026-2"
+    },
+    {
+      "protocol": "Foundation Fieldbus",
+      "aliases": ["FF", "FF-H1", "Foundation Fieldbus H1", "FF-HSE"],
+      "osi_layers": ["Physical (L1)", "Data Link (L2)", "Application (L7)", "User Layer"],
+      "default_ports": ["UDP 1089", "UDP 1090", "UDP 1091", "TCP 1089", "TCP 1090", "TCP 1091"],
+      "port_numbers": [1089, 1090, 1091],
+      "physical_medium": "H1: IEC 61158-2 shielded twisted pair (31.25 kbps, bus-powered); HSE: 100 Mbps Ethernet",
+      "access_method": "LAS (Link Active Scheduler) scheduled cyclic + token-passing acyclic",
+      "source_provenance": "IEC 61158 / IANA"
+    },
+    {
+      "protocol": "PROFINET",
+      "aliases": ["PROFINET IO", "PROFINET-IO", "PROFINET RT", "PROFINET IRT"],
+      "osi_layers": ["Data Link (L2)", "Network/Transport (L3/L4)", "Application (L7)"],
+      "default_ports": ["UDP 34962", "UDP 34963", "UDP 34964", "TCP 34962", "TCP 34963", "TCP 34964"],
+      "port_numbers": [34962, 34963, 34964],
+      "physical_medium": "Industrial Ethernet (IEEE 802.3, 100 Mbps / 1 Gbps Full-Duplex copper or fiber)",
+      "access_method": "Provider-Consumer real-time cyclic exchange (RT/IRT) + TCP/UDP NRT",
+      "source_provenance": "IANA / IEC 61158 / IEC 61784"
+    },
+    {
+      "protocol": "OPC-UA",
+      "aliases": ["OPC UA", "OPCUA", "OPC Unified Architecture"],
+      "osi_layers": ["Application (L7)"],
+      "default_ports": ["TCP 4840"],
+      "port_numbers": [4840],
+      "physical_medium": "Ethernet / IP networks (IEEE 802.3)",
+      "access_method": "Client-Server and Publish-Subscribe over TCP/HTTPS with built-in security",
+      "source_provenance": "IANA / IEC 62541"
+    },
+    {
+      "protocol": "EtherNet/IP",
+      "aliases": ["Ethernet/IP", "EtherNet IP", "ENIP", "CIP"],
+      "osi_layers": ["Application (L7)"],
+      "default_ports": ["TCP 44818", "UDP 2222", "UDP 44818"],
+      "port_numbers": [44818, 2222],
+      "physical_medium": "Industrial Ethernet (IEEE 802.3)",
+      "access_method": "CIP Explicit Messaging (TCP 44818) + Implicit I/O Producer-Consumer (UDP 2222)",
+      "source_provenance": "IANA / IEC 61158 / ODVA"
+    },
+    {
+      "protocol": "MQTT",
+      "aliases": ["MQ Telemetry Transport", "MQTT-TLS"],
+      "osi_layers": ["Application (L7)"],
+      "default_ports": ["TCP 1883", "TCP 8883"],
+      "port_numbers": [1883, 8883],
+      "physical_medium": "IP / Ethernet / Wireless networks",
+      "access_method": "Broker-based Publish-Subscribe over TCP/IP (QoS 0, 1, 2)",
+      "source_provenance": "IANA / ISO/IEC 20922"
+    },
+    {
+      "protocol": "SNMP",
+      "aliases": ["Simple Network Management Protocol", "SNMPv2c", "SNMPv3"],
+      "osi_layers": ["Application (L7)"],
+      "default_ports": ["UDP 161", "UDP 162"],
+      "port_numbers": [161, 162],
+      "physical_medium": "IP / Ethernet networks",
+      "access_method": "Manager-Agent polling (UDP 161) + asynchronous Traps/Informs (UDP 162)",
+      "source_provenance": "IANA / RFC 3411-3418"
+    },
+    {
+      "protocol": "DHCP",
+      "aliases": ["Dynamic Host Configuration Protocol", "BOOTP"],
+      "osi_layers": ["Application (L7)"],
+      "default_ports": ["UDP 67", "UDP 68"],
+      "port_numbers": [67, 68],
+      "physical_medium": "IP / Ethernet networks",
+      "access_method": "Client-Server DORA exchange (Server UDP 67, Client UDP 68)",
+      "source_provenance": "IANA / RFC 2131"
+    },
+    {
+      "protocol": "DNS",
+      "aliases": ["Domain Name System"],
+      "osi_layers": ["Application (L7)"],
+      "default_ports": ["UDP 53", "TCP 53"],
+      "port_numbers": [53],
+      "physical_medium": "IP / Ethernet networks",
+      "access_method": "Hierarchical Client-Server query/response (UDP 53 standard, TCP 53 zone transfer/large payload)",
+      "source_provenance": "IANA / RFC 1035"
+    },
+    {
+      "protocol": "SSH",
+      "aliases": ["Secure Shell", "SSH-2"],
+      "osi_layers": ["Application (L7)"],
+      "default_ports": ["TCP 22"],
+      "port_numbers": [22],
+      "physical_medium": "IP / Ethernet networks",
+      "access_method": "Encrypted Client-Server remote shell/tunneling over TCP",
+      "source_provenance": "IANA / RFC 4251"
+    },
+    {
+      "protocol": "HTTP",
+      "aliases": ["Hypertext Transfer Protocol"],
+      "osi_layers": ["Application (L7)"],
+      "default_ports": ["TCP 80"],
+      "port_numbers": [80],
+      "physical_medium": "IP / Ethernet networks",
+      "access_method": "Stateless Client-Server request-response over TCP",
+      "source_provenance": "IANA / RFC 9110"
+    },
+    {
+      "protocol": "HTTPS",
+      "aliases": ["HTTP over TLS", "HTTP Secure"],
+      "osi_layers": ["Application (L7)"],
+      "default_ports": ["TCP 443"],
+      "port_numbers": [443],
+      "physical_medium": "IP / Ethernet networks",
+      "access_method": "TLS-encrypted Client-Server request-response over TCP",
+      "source_provenance": "IANA / RFC 9110"
+    },
+    {
+      "protocol": "NTP",
+      "aliases": ["Network Time Protocol", "SNTP"],
+      "osi_layers": ["Application (L7)"],
+      "default_ports": ["UDP 123"],
+      "port_numbers": [123],
+      "physical_medium": "IP / Ethernet networks",
+      "access_method": "Hierarchical Stratum clock synchronization over UDP",
+      "source_provenance": "IANA / RFC 5905"
+    },
+    {
+      "protocol": "TCP",
+      "aliases": ["Transmission Control Protocol"],
+      "osi_layers": ["Transport (L4)"],
+      "default_ports": [],
+      "port_numbers": [],
+      "physical_medium": "Independent of physical medium (encapsulated in IP)",
+      "access_method": "Connection-oriented, reliable byte stream (3-way handshake, sliding window, congestion control)",
+      "source_provenance": "IANA / RFC 9293"
+    },
+    {
+      "protocol": "UDP",
+      "aliases": ["User Datagram Protocol"],
+      "osi_layers": ["Transport (L4)"],
+      "default_ports": [],
+      "port_numbers": [],
+      "physical_medium": "Independent of physical medium (encapsulated in IP)",
+      "access_method": "Connectionless, low-overhead best-effort datagram delivery",
+      "source_provenance": "IANA / RFC 768"
+    },
+    {
+      "protocol": "ARP",
+      "aliases": ["Address Resolution Protocol"],
+      "osi_layers": ["Data Link (L2)", "Network (L3)"],
+      "default_ports": [],
+      "port_numbers": [],
+      "physical_medium": "Ethernet / IEEE 802 LAN (EtherType 0x0806)",
+      "access_method": "Broadcast Request / Unicast Reply resolving IPv4 address to 48-bit MAC address",
+      "source_provenance": "IANA / RFC 826"
+    },
+    {
+      "protocol": "ICMP",
+      "aliases": ["Internet Control Message Protocol", "Ping"],
+      "osi_layers": ["Network (L3)"],
+      "default_ports": [],
+      "port_numbers": [],
+      "physical_medium": "Independent of physical medium (IP protocol number 1)",
+      "access_method": "Control, diagnostic (Echo Request/Reply) and error reporting messages over IPv4",
+      "source_provenance": "IANA / RFC 792"
+    }
+  ]
+}

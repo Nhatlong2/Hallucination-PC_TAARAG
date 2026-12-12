@@ -1,0 +1,369 @@
+# PC-TAARAG — Tool Allowlist Policy & Adaptive Selection Rules
+# Source of truth: docs/TOOL_CALLING_SPEC.md §1 (14 P0 + 6 P1 + 1 P2 = 21 tools) & TDD §9.2
+# Resolves CON-DOC-03: max_active_tools = 10 for E06 adaptive mode; 14 P0 enabled in MVP E05.
+
+max_active_tools: 10
+adaptive_selection_enabled: false
+
+core_tools:
+  - search_knowledge
+  - search_by_option
+  - get_document_context
+  - safe_calculator
+  - submit_answer
+
+tools:
+  # --- Group 1: Knowledge Retrieval Tools (4 P0) ---
+  - tool_id: TL-001
+    name: search_knowledge
+    group: knowledge_retrieval
+    priority: P0
+    enabled_in_mvp: true
+    timeout_s: 5.0
+    neural_params: 0
+    is_core: true
+    is_terminal: false
+    m3_implemented: true
+
+  - tool_id: TL-002
+    name: search_by_option
+    group: knowledge_retrieval
+    priority: P0
+    enabled_in_mvp: true
+    timeout_s: 5.0
+    neural_params: 0
+    is_core: true
+    is_terminal: false
+    m3_implemented: true
+
+  - tool_id: TL-003
+    name: search_error_code
+    group: knowledge_retrieval
+    priority: P0
+    enabled_in_mvp: true
+    timeout_s: 3.0
+    neural_params: 0
+    is_core: false
+    is_terminal: false
+    m3_implemented: true
+
+  - tool_id: TL-004
+    name: get_document_context
+    group: knowledge_retrieval
+    priority: P0
+    enabled_in_mvp: true
+    timeout_s: 2.0
+    neural_params: 0
+    is_core: true
+    is_terminal: false
+    m3_implemented: true
+
+  # --- Group 2: Network Tools (4 P0 + 1 P1) ---
+  - tool_id: TL-005
+    name: calculate_subnet
+    group: network
+    priority: P0
+    enabled_in_mvp: true
+    timeout_s: 1.0
+    neural_params: 0
+    is_core: false
+    is_terminal: false
+    m3_implemented: false
+
+  - tool_id: TL-006
+    name: check_same_subnet
+    group: network
+    priority: P0
+    enabled_in_mvp: true
+    timeout_s: 1.0
+    neural_params: 0
+    is_core: false
+    is_terminal: false
+    m3_implemented: false
+
+  - tool_id: TL-007
+    name: validate_ip_address
+    group: network
+    priority: P0
+    enabled_in_mvp: true
+    timeout_s: 1.0
+    neural_params: 0
+    is_core: false
+    is_terminal: false
+    m3_implemented: false
+
+  - tool_id: TL-008
+    name: analyze_routing_table
+    group: network
+    priority: P1
+    enabled_in_mvp: false
+    timeout_s: 1.5
+    neural_params: 0
+    is_core: false
+    is_terminal: false
+    m3_implemented: false
+
+  - tool_id: TL-009
+    name: lookup_protocol
+    group: network
+    priority: P0
+    enabled_in_mvp: true
+    timeout_s: 2.0
+    neural_params: 0
+    is_core: false
+    is_terminal: false
+    m3_implemented: false
+
+  # --- Group 3: Industrial Tools (4 P0 + 2 P1) ---
+  - tool_id: TL-010
+    name: convert_number_base
+    group: industrial
+    priority: P0
+    enabled_in_mvp: true
+    timeout_s: 1.0
+    neural_params: 0
+    is_core: false
+    is_terminal: false
+    m3_implemented: false
+
+  - tool_id: TL-011
+    name: bitwise_calculator
+    group: industrial
+    priority: P0
+    enabled_in_mvp: true
+    timeout_s: 1.0
+    neural_params: 0
+    is_core: false
+    is_terminal: false
+    m3_implemented: false
+
+  - tool_id: TL-012
+    name: modbus_decoder
+    group: industrial
+    priority: P0
+    enabled_in_mvp: true
+    timeout_s: 1.5
+    neural_params: 0
+    is_core: false
+    is_terminal: false
+    m3_implemented: false
+
+  - tool_id: TL-013
+    name: plc_logic_evaluator
+    group: industrial
+    priority: P1
+    enabled_in_mvp: false
+    timeout_s: 1.5
+    neural_params: 0
+    is_core: false
+    is_terminal: false
+    m3_implemented: false
+
+  - tool_id: TL-014
+    name: electrical_calculator
+    group: industrial
+    priority: P1
+    enabled_in_mvp: false
+    timeout_s: 1.5
+    neural_params: 0
+    is_core: false
+    is_terminal: false
+    m3_implemented: false
+
+  - tool_id: TL-015
+    name: unit_converter
+    group: industrial
+    priority: P0
+    enabled_in_mvp: true
+    timeout_s: 1.0
+    neural_params: 0
+    is_core: false
+    is_terminal: false
+    m3_implemented: false
+
+  # --- Group 4: Diagnostic Tools (2 P1 + 1 P2) ---
+  - tool_id: TL-016
+    name: analyze_error_log
+    group: diagnostic
+    priority: P1
+    enabled_in_mvp: false
+    timeout_s: 2.0
+    neural_params: 0
+    is_core: false
+    is_terminal: false
+    m3_implemented: false
+
+  - tool_id: TL-017
+    name: extract_error_codes
+    group: diagnostic
+    priority: P1
+    enabled_in_mvp: false
+    timeout_s: 1.5
+    neural_params: 0
+    is_core: false
+    is_terminal: false
+    m3_implemented: false
+
+  - tool_id: TL-018
+    name: analyze_network_log
+    group: diagnostic
+    priority: P2
+    enabled_in_mvp: false
+    timeout_s: 2.5
+    neural_params: 0
+    is_core: false
+    is_terminal: false
+    m3_implemented: false
+
+  # --- Group 5: Reasoning & Control Tools (2 P0 + 1 P1) ---
+  - tool_id: TL-019
+    name: safe_calculator
+    group: reasoning_control
+    priority: P0
+    enabled_in_mvp: true
+    timeout_s: 1.5
+    neural_params: 0
+    is_core: true
+    is_terminal: false
+    m3_implemented: false
+
+  - tool_id: TL-020
+    name: verify_answer
+    group: reasoning_control
+    priority: P1
+    enabled_in_mvp: false
+    timeout_s: 15.0
+    neural_params: 0
+    is_core: false
+    is_terminal: false
+    m3_implemented: false
+
+  - tool_id: TL-021
+    name: submit_answer
+    group: reasoning_control
+    priority: P0
+    enabled_in_mvp: true
+    timeout_s: 1.0
+    neural_params: 0
+    is_core: true
+    is_terminal: true
+    m3_implemented: true
+
+# Adaptive domain routing rules activated in E06 (TDD §9.2)
+domain_routing_rules:
+  - domain: networking_ip
+    keywords:
+      - ip
+      - ipv4
+      - ipv6
+      - cidr
+      - subnet
+      - netmask
+      - broadcast
+      - wildcard
+      - gateway
+      - routing
+      - route
+      - lpm
+      - apipa
+    regex_patterns:
+      - '\b(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?\b'
+      - '/(?:[12]?\d|3[0-2])\b'
+    tools:
+      - calculate_subnet
+      - check_same_subnet
+      - validate_ip_address
+      - analyze_routing_table
+
+  - domain: industrial_bus_binary
+    keywords:
+      - modbus
+      - rtu
+      - mbap
+      - crc
+      - crc-16
+      - hex
+      - binary
+      - octal
+      - parity
+      - bitwise
+      - register
+      - two's complement
+      - plc
+      - ladder
+    regex_patterns:
+      - '\b0x[0-9a-fA-F]+\b'
+      - '\b0b[01]+\b'
+      - '\b(?:[0-9a-fA-F]{2}\s+){3,}[0-9a-fA-F]{2}\b'
+    tools:
+      - convert_number_base
+      - bitwise_calculator
+      - modbus_decoder
+      - plc_logic_evaluator
+
+  - domain: error_codes_logs
+    keywords:
+      - error
+      - exception
+      - fault
+      - log
+      - syslog
+      - warning
+      - critical
+      - alarm
+      - duplex
+      - timeout
+      - mã lỗi
+      - ngoại lệ
+    regex_patterns:
+      - '%[A-Z]+-\d-[A-Z0-9_]+'
+      - '\bERR_[A-Z0-9_]+\b'
+    tools:
+      - search_error_code
+      - analyze_error_log
+      - extract_error_codes
+      - analyze_network_log
+
+  - domain: protocols_units_electrical
+    keywords:
+      - protocol
+      - giao thức
+      - osi
+      - port
+      - tcp
+      - udp
+      - profibus
+      - profinet
+      - can
+      - as-i
+      - fieldbus
+      - opc-ua
+      - ethernet
+      - rs-485
+      - bps
+      - kbps
+      - mbps
+      - gbps
+      - baud
+      - kbit/s
+      - mbit/s
+      - gbit/s
+      - kb/s
+      - mb/s
+      - kib/s
+      - mib/s
+      - kib
+      - mib
+      - ohm
+      - 4-20ma
+      - db
+      - quy đổi
+      - đổi đơn vị
+    regex_patterns:
+      - >-
+        (?x)\b\d+(?:[.,]\d+)?\s*(?:[kmg]?bps|(?:[kmg]i?)?bit/s|bits/s|bytes/s|
+        (?:[kmg]i?)?b/s|[kmg]i?bit|[kmg]i?b|[kmg]?hz|ms|µs|μs|us|ns|hr?|ma|mv|m?bar|[km]?pa|[mk]?w)\b
+    tools:
+      - lookup_protocol
+      - unit_converter
+      - electrical_calculator

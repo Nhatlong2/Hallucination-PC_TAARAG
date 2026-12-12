@@ -1,0 +1,37 @@
+{
+  "index_version": "idx-hms2006-remediation-c47da4de",
+  "generated_at_utc": "2026-12-09T07:20:27.455330+00:00",
+  "corpus_files": [
+    "DOC-HMS-2006-v1.0.md"
+  ],
+  "doc_ids": [
+    "DOC-HMS-2006-v1.0"
+  ],
+  "parent_count": 159,
+  "child_count": 695,
+  "exact_duplicates_removed": 6,
+  "near_duplicates_removed": 3,
+  "embedding_model": "BAAI/bge-m3",
+  "embedding_dim": 1024,
+  "faiss_index_type": "IndexFlatIP",
+  "bm25_enabled": true,
+  "bm25_params": {
+    "k1": 1.5,
+    "b": 0.75
+  },
+  "chunker_config": {
+    "parent_tokens": 1000,
+    "parent_overlap": 120,
+    "child_tokens": 320,
+    "child_overlap": 60,
+    "near_duplicate_threshold": 0.9,
+    "dedup_shingle_size": 5,
+    "inject_heading_prefix": true,
+    "index_version": "idx-hms2006-remediation-c47da4de"
+  },
+  "leakage_check": {
+    "checked": false,
+    "passed": true,
+    "leakage_count": 0
+  }
+}

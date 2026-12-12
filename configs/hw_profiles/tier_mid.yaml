@@ -1,0 +1,23 @@
+# PC-TAARAG — Hardware Profile: TIER_MID (20-39 GB VRAM, e.g., RTX 3090/4090/L4/A10G)
+# Reference: docs/DEPLOYMENT_GUIDE.md §1 & §4 (Strict 7B eligible stacks only; stack_a excluded)
+
+profile_name: TIER_MID
+description: "Mid-VRAM GPU profile (24 GB class, e.g., RTX 3090/4090/L4/A10G) running vLLM BF16 (max_model_len=16384)."
+min_vram_gb: 20.0
+min_ram_gb: 16.0
+llm_engine: vllm
+fallback_llm_engine: llama-server
+weight_precision: bf16
+fallback_weight_precision: gguf_q5_k_m
+max_model_len: 16384
+gpu_memory_utilization: 0.65
+embedding_device: cuda
+embedding_dtype: fp16
+reranker_device: cuda
+reranker_dtype: fp16
+allowed_stacks:
+  - stack_b
+  - stack_c
+  - stack_d
+default_stack: stack_b
+overrides: {}

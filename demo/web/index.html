@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PC-TAARAG · Demo Localhost — AI4Industry Challenge 2026</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="/assets/styles.css" />
+</head>
+<body>
+  <header class="topbar" role="banner">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">PC</div>
+        <div>
+          <h1 class="brand-title">PC-TAARAG</h1>
+          <p class="brand-sub">AI4Industry Challenge 2026</p>
+        </div>
+      </div>
+    </div>
+
+    <div id="mode-warning-banner" class="banner banner-warn hidden" role="alert"></div>
+  </header>
+
+  <section class="team-bar" aria-label="Thông tin đội thi">
+    <div class="team-bar-inner">
+      <div class="team-identity">
+        <span class="team-badge">Đội thi</span>
+        <strong id="team-name" class="team-name" aria-label="Tên đội thi">Hallucination</strong>
+      </div>
+    </div>
+  </section>
+
+  <main class="workspace" id="main-content">
+    <nav class="tabs" role="tablist" aria-label="Chế độ câu hỏi">
+      <button id="tab-btn-choice" class="tab-btn active" role="tab" aria-selected="true" aria-controls="panel-choice" data-tab="choice" type="button">
+        1. Chọn đáp án
+      </button>
+    </nav>
+
+    <div class="split-layout">
+      <!-- LEFT COLUMN: QUESTION COMPOSER -->
+      <section class="card composer-card" aria-label="Soạn đề và điều khiển suy luận">
+        <!-- TAB 1: CHỌN ĐÁP ÁN -->
+        <div id="panel-choice" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-choice">
+          <div class="panel-header">
+            <h2>Chọn đáp án (Một đáp án / Nhiều đáp án)</h2>
+            <div class="segmented" role="group" aria-label="Thể thức chọn đáp án">
+              <button id="choice-mode-sc" type="button" class="seg-btn active" data-qtype="single_choice" aria-pressed="true">
+                Một đáp án
+              </button>
+              <button id="choice-mode-mc" type="button" class="seg-btn" data-qtype="multi_choice" aria-pressed="false">
+                Nhiều đáp án
+              </button>
+            </div>
+          </div>
+
+          <div class="field-row">
+            <label for="choice-question">Nội dung câu hỏi</label>
+            <textarea id="choice-question" class="input textarea" rows="4" placeholder="Nhập câu hỏi kỹ thuật mạng truyền thông công nghiệp…"></textarea>
+          </div>
+
+          <div class="options-header">
+            <span>Các phương án đáp án (2–4 phương án A–D)</span>
+            <div class="options-controls">
+              <button id="choice-add-opt" type="button" class="btn btn-ghost btn-xs">+ Thêm phương án</button>
+              <button id="choice-rem-opt" type="button" class="btn btn-ghost btn-xs">− Bớt phương án</button>
+            </div>
+          </div>
+          <div id="choice-options-list" class="options-list"></div>
+        </div>
+
+        <div id="form-error-box" class="banner banner-error hidden" role="alert"></div>
+
+        <div class="action-bar">
+          <button id="btn-run-ai" type="button" class="btn btn-primary btn-lg">
+            Chạy PC-TAARAG
+          </button>
+          <button id="btn-clear-form" type="button" class="btn btn-ghost">
+            Câu mới trống
+          </button>
+          <button id="btn-stop-inference" type="button" class="btn btn-ghost" disabled>
+            Dừng suy luận
+          </button>
+        </div>
+        <p class="shortcut-note">Phím tắt: <kbd>Ctrl</kbd> + <kbd>Enter</kbd> để chạy PC-TAARAG.</p>
+      </section>
+
+      <!-- RIGHT COLUMN: PREDICTED ANSWER & REFERENCE EVIDENCE -->
+      <section id="result-card" class="card result-card" aria-label="Dự đoán đáp án và nội dung tham chiếu" aria-live="polite">
+        <div class="result-top">
+          <h2 id="result-heading">Kết quả Hallucination</h2>
+          <span id="run-status-pill" class="pill pill-neutral">Chưa chạy</span>
+        </div>
+
+        <div id="result-error-box" class="banner banner-error hidden" role="alert"></div>
+
+        <div id="answer-hero" class="answer-hero answer-empty">
+          <div class="answer-hero-label">Đáp án dự đoán</div>
+          <div id="answer-hero-value" class="answer-hero-value">—</div>
+          <div id="answer-hero-details" class="answer-hero-details">Nhập câu hỏi và các phương án, sau đó bấm <strong>Chạy PC-TAARAG</strong>.</div>
+        </div>
+
+        <div class="metrics-strip">
+          <div class="metric-item">
+            <span class="metric-label">Fallback</span>
+            <strong id="meta-fallback">Chưa ghi nhận</strong>
+          </div>
+          <div class="metric-item">
+            <span class="metric-label">Thời gian suy luận thực</span>
+            <strong id="meta-latency">Chưa ghi nhận</strong>
+          </div>
+          <div class="metric-item">
+            <span class="metric-label">Nhánh định tuyến / MC</span>
+            <strong id="meta-run-route">Chưa ghi nhận</strong>
+          </div>
+        </div>
+
+        <div class="reference-section" aria-label="Nội dung tham chiếu để dự đoán">
+          <h3 class="reference-section-title">Nội dung tham chiếu để dự đoán</h3>
+
+          <div class="reference-stack">
+            <div id="rationale-card" class="subcard rationale-subcard">
+              <div class="subcard-title">Giải thích ngắn có bằng chứng</div>
+              <p id="meta-rationale" class="rationale-text">Chưa ghi nhận</p>
+            </div>
+
+            <div id="tools-card" class="subcard tools-subcard">
+              <div class="subcard-head">
+                <div class="subcard-title">Công cụ thực thi</div>
+              </div>
+              <div id="tools-container" class="list-container">
+                <p class="empty-note">Chưa ghi nhận công cụ nghiệp vụ nào được gọi cho lượt này.</p>
+              </div>
+            </div>
+
+            <div id="citations-card" class="subcard citations-subcard">
+              <div class="subcard-title">Trích dẫn bằng chứng</div>
+              <div id="citations-container" class="list-container">
+                <p class="empty-note">Chưa ghi nhận trích dẫn bằng chứng cho lượt này.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="previous-result-box" class="subcard previous-box hidden">
+          <div class="subcard-title">Lượt dự đoán trước đó (đối chiếu nhanh)</div>
+          <div id="previous-result-content" class="previous-content"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script src="/assets/app.js" defer></script>
+</body>
+</html>

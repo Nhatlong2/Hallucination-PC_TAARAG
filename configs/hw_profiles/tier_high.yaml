@@ -1,0 +1,24 @@
+# PC-TAARAG — Hardware Profile: TIER_HIGH (>= 40 GB VRAM, e.g., A100 / L40S)
+# Reference: docs/DEPLOYMENT_GUIDE.md §1 (Strict 7B eligible stacks only; stack_a excluded)
+
+profile_name: TIER_HIGH
+description: "High-VRAM GPU profile (>= 40 GB VRAM, e.g., A100/L40S) running vLLM BF16 without quantization."
+min_vram_gb: 40.0
+min_ram_gb: 32.0
+llm_engine: vllm
+fallback_llm_engine: llama-server
+weight_precision: bf16
+fallback_weight_precision: gguf_q5_k_m
+max_model_len: 16384
+gpu_memory_utilization: 0.70
+embedding_device: cuda
+embedding_dtype: fp16
+reranker_device: cuda
+reranker_dtype: fp16
+allowed_stacks:
+  - stack_b
+  - stack_c
+  - stack_d
+  - stack_e
+default_stack: stack_b
+overrides: {}

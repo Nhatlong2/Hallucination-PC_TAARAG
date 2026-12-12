@@ -1,0 +1,23 @@
+# PC-TAARAG — Offline Competition Runtime Lockfile (Python 3.11)
+# Source of truth: docs/DEPLOYMENT_GUIDE.md §6 & docs/TECHNICAL_DESIGN_DOCUMENT.md §13.1 (v1.0.1-draft)
+# License compliance (CON-005): permissive licenses only (MIT / BSD-3 / Apache-2.0).
+# Runtime separation: excludes dev-only OCR, document parsers, QA tools, and training adapters.
+# Serving note: vLLM (0.34.0) / llama-server (0.3.38) run in the dedicated local-llm-server container
+# matched to the competition host CUDA runtime (see docs/DEPLOYMENT_GUIDE.md §4 & §6).
+
+# Core contracts, HTTP client, configuration, and hardware monitoring
+pydantic==2.14.4
+httpx==0.29.0
+pyyaml==6.0.4
+psutil>=5.9.8,<7.1
+
+# Numerical & evaluation stack (Python 3.11 requires numpy < 2.3)
+numpy>=1.26,<2.3
+scikit-learn==1.9.1
+
+# Hybrid retrieval & reranking (exact FAISS IndexFlatIP + BM25 + BGE-M3 + BGE-Reranker-v2-M3)
+# BGE-M3 and BGE-Reranker-v2-M3 run directly on transformers with zero training-adapter wrappers.
+faiss-cpu==1.16.0
+rank-bm25==0.2.2
+transformers==5.25.0
+torch==2.15.0

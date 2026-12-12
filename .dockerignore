@@ -1,0 +1,63 @@
+# PC-TAARAG .dockerignore (M1-T05 — Keep offline build context minimal and leak-free)
+
+# VCS and documentation
+.git/
+.gitignore
+.github/
+docs/
+README.md
+AGENTS.md
+
+# Development dependencies and tests (never packaged into competition runtime image)
+requirements-dev.txt
+tests/
+pyproject.toml
+
+# Large local datasets, frozen weights, runtime I/O, and logs (mounted read-only at runtime)
+# Exclude data/ completely except the tiny IANA/IEEE/IEC reference table data/static/protocols.json
+data/
+!data/static/
+!data/static/protocols.json
+frozen_models/
+logs/
+competition_io/
+wheels/
+
+# Large binary artifacts
+*.tar
+*.tar.gz
+*.tgz
+*.bin
+*.safetensors
+*.index
+*.gguf
+*.pt
+*.pth
+*.onnx
+*.pkl
+*.sqlite
+*.db
+
+# Python caches and local virtual environments
+.venv/
+venv/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Local secrets and editor metadata
+.env
+.env.*
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
