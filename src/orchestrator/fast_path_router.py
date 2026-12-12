@@ -246,6 +246,64 @@ def needs_textbook_reference_for_calc(question: QuestionInput) -> bool:
     return bool(_REFERENCE_LOOKUP_RE.search(text) or _SECTION_OR_TABLE_REF_RE.search(text))
 
 
+_STRUCTURED_TARGET_RE = re.compile(
+    r"\b(?:chọn|xác định|tính|tìm|bao nhiêu|bao lâu|thứ mấy|chuỗi nào|"
+    r"which|select|determine|calculate)\b", re.I,
+)
+_SEQUENCE_OPTION_RE = re.compile(r"^\s*\w+(?:\s*(?:→|->|⇒)\s*\w+)+\s*$")
+_BINARY_ROW_RE = re.compile(r"(?<!\w)[01](?:[ \t]*[01]){4,}(?!\w)")
+_TIMED_JOB_RE = re.compile(
+    r"\d+(?:[.,]\d+)?\s*(?:[µμunm]?s|giây)\b[^\d\n;]{0,45}"
+    r"\b(?:hạn|deadline)\b[^\d\n;]{0,20}\d+(?:[.,]\d+)?", re.I,
+)
+
+
+def _structured_calculation(text: str, options: list[str]) -> str | None:
+    """Require concrete operands and a requested operation, even for tabular inputs."""
+    if not _STRUCTURED_TARGET_RE.search(text):
+        return None
+    stem = text.lower()
+    if _BINARY_ROW_RE.search(text) and (
+        ("chẵn" in stem and "cột" in stem and "hàng" in stem)
+        or ("hdlc" in stem and re.search(r"\b(?:nhồi|chèn|bỏ|tách)\b", stem))
+        or ("phân xử" in stem and "bit" in stem)
+    ):
+        return "binary_modbus_decode"
+    if (
+        "modbus" in stem and "địa chỉ" in stem and "thanh ghi" in stem
+        and re.search(r"\d+\s+(?:đến|tới)\s+\d+", stem)
+        and sum(bool(_BYTE_SEQUENCE_RE.search(opt)) for opt in options) >= 2
+    ):
+        return "binary_modbus_decode"
+    if (
+        len(_TIMED_JOB_RE.findall(text)) >= 2
+        and sum(bool(_SEQUENCE_OPTION_RE.fullmatch(opt)) for opt in options) >= 2
+    ):
+        return "schedule_calculation"
+    if sum(bool(re.search(r"\d", opt)) for opt in options) < 2:
+        return None
+    if (
+        re.search(r"\b(?:hàng đợi|bộ đệm|fifo|queue)\b", stem)
+        and re.search(r"\b(?:nhịp|mô phỏng|lô|chu kỳ)\b", stem)
+        and len(re.findall(r"(?<![\w.])\d+(?!\w|\.\d)", _SECTION_OR_TABLE_REF_RE.sub("", text)))
+        >= 3
+    ):
+        return "queue_simulation"
+    if len(_NUM_UNIT_RE.findall(text)) < 2:
+        return None
+    if (
+        ("hiệu chuẩn" in stem or "điểm chuẩn" in stem) and "tuyến tính" in stem
+        or "lấy mẫu" in stem and re.search(r"giới hạn|thỏa|đồng thời|tối đa", stem)
+        or re.search(r"\bber\b", stem) and "bit lỗi" in stem
+        or "khe" in stem and ("vòng quét" in stem or "lặp lại" in stem)
+        or "phản hồi" in stem and re.search(r"đi và về|khứ hồi|hai chiều", stem)
+        or "đồng bộ" in stem and "ppm" in stem
+        or "thăm dò" in stem and "vòng quét" in stem
+    ):
+        return "numeric_unit_calculation"
+    return None
+
+
 def _has_numeric_calc_intent(text: str, options: list[str]) -> bool:
     has_formula = bool(_ARITH_EXPR_RE.search(text) or _FORMULA_RE.search(text))
     # Scenario-based probability and counting can have no numeral in the stem.
@@ -325,6 +383,10 @@ def has_deterministic_calc_trigger(question: QuestionInput) -> list[str]:
         reasons.append("binary_modbus_decode")
     if _has_numeric_calc_intent(text, options):
         reasons.append("numeric_unit_calculation")
+    if not reasons and question.question_type != QuestionType.TRUE_FALSE:
+        structured = _structured_calculation(text, options)
+        if structured:
+            reasons.append(structured)
     return reasons
 
 

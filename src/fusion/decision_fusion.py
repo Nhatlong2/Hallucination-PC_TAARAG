@@ -48,6 +48,8 @@ from src.orchestrator.bus_utilization import (
     build_bus_utilization_plan,
     strip_unit_conventions,
 )
+from src.orchestrator.constraint_calculation import build_constraint_plan
+from src.orchestrator.data_calculation import build_data_plan
 from src.orchestrator.frame_fragmentation import (
     asks_frame_fragmentation,
     build_frame_fragmentation_plan,
@@ -61,6 +63,8 @@ from src.orchestrator.parallel_power_calculation import (
     build_parallel_power_plan,
 )
 from src.orchestrator.serial_calculation import build_serial_time_plan
+from src.orchestrator.timing_calculation import build_timing_plan
+from src.orchestrator.verified_calculation import VerifiedPlan
 from src.retrieval.reranker import CrossEncoderScorer
 from src.tools.base import ToolExecutionError
 from src.tools.industrial import (
@@ -1004,6 +1008,16 @@ def compute_tool_consistency(
     if not tool_history or len(ordered_options) < 2:
         return None
 
+    structured = _structured_alignment(question, tool_history, ())
+    if structured is not None:
+        selected = structured.aligned_labels
+        if not selected or len(selected) == len(ordered_options):
+            return None
+        return {
+            opt.label: round(float(opt.label in selected) / len(selected), 6)
+            for opt in ordered_options
+        }
+
     verified = (
         _bitfield_alignment(question, tool_history)
         or _crc_polynomial_alignment(question, tool_history)
@@ -1116,6 +1130,64 @@ class ToolOptionAlignmentResult:
 def _has_option_negation_question_cue(question_text: str) -> bool:
     """Detect a request to choose a false or excluded option before tool alignment."""
     return bool(_OPTION_NEGATION_QUESTION_RE.search(question_text))
+
+
+def build_verified_plan(question: QuestionInput) -> VerifiedPlan | None:
+    """Use the same interpretation at Step 0 and during final alignment."""
+    if question.question_type == QuestionType.TRUE_FALSE:
+        return None
+    stem = normalize("NFC", question.question_text)
+    if (
+        _has_option_negation_question_cue(stem)
+        or _UNEQUAL_QUANTITY_RE.search(stem)
+        or re.search(
+            r"\b(?:loại trừ|trái với|không (?:thỏa|đáp ứng|đạt|khả thi|đảm bảo|phù hợp))\b",
+            stem, re.I,
+        )
+    ):
+        return None
+    # Never resolve a compound question by accepting the first partial interpretation.
+    try:
+        plans = [
+            plan for builder in (build_timing_plan, build_data_plan, build_constraint_plan)
+            if (plan := builder(question)) is not None
+        ]
+    except (ArithmeticError, ValueError):
+        return None
+    if len(plans) != 1 or not plans[0].covers(question):
+        return None
+    return plans[0]
+
+
+def _structured_alignment(
+    question: QuestionInput,
+    tool_history: Sequence[tuple[ToolCall, ToolResult]],
+    original: tuple[AnswerLabel, ...],
+) -> ToolOptionAlignmentResult | None:
+    """No fallback to raw number matching for an intermediate or unrelated operation."""
+    plan = build_verified_plan(question)
+    if plan is None:
+        return None
+    prior = original[0] if original else None
+    for call, result in reversed(tool_history):
+        if plan.verifies(call, result):
+            changed = original != plan.labels
+            return ToolOptionAlignmentResult(
+                applied=changed,
+                original_label=prior,
+                aligned_label=plan.labels[0],
+                original_labels=original,
+                aligned_labels=plan.labels,
+                matched_tool=plan.tool_name,
+                matched_target=plan.kind,
+                verified_call_id=call.call_id,
+                verified_rationale=plan.rationale,
+                reason=f"authoritative_{plan.kind}_alignment" if changed else "already_aligned",
+            )
+    return ToolOptionAlignmentResult(
+        False, prior, prior, original_labels=original, aligned_labels=original,
+        reason="unverified_structured_calculation",
+    )
 
 
 def _parallel_power_alignment(
@@ -1970,6 +2042,10 @@ def align_multi_choice_with_tool_outputs(
         return replace(unchanged, reason="negation_question_guarded")
     if asks_optical_link_budget(question):
         return _align_optical_link_budget(question, unchanged, tool_history)
+    if tool_history:
+        structured = _structured_alignment(question, tool_history, orig)
+        if structured is not None:
+            return structured
     if _NON_EQUIVALENCE_RE.search(stem):
         return replace(unchanged, reason="non_equivalence_question")
     if not tool_history:
@@ -2541,7 +2617,8 @@ def align_answer_with_tool_outputs(
         )
 
     verified = (
-        _bitfield_alignment(question, tool_history, candidate_label)
+        _structured_alignment(question, tool_history, (candidate_label,))
+        or _bitfield_alignment(question, tool_history, candidate_label)
         or _crc_polynomial_alignment(question, tool_history, candidate_label)
         or _parallel_power_alignment(question, tool_history, candidate_label)
         or _frame_fragmentation_alignment(question, tool_history, candidate_label)

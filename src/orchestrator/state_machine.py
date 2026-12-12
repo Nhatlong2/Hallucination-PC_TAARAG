@@ -51,6 +51,7 @@ from src.fusion.decision_fusion import (
     ToolOptionAlignmentResult,
     align_answer_with_tool_outputs,
     align_multi_choice_with_tool_outputs,
+    build_verified_plan,
     compute_tool_consistency,
 )
 from src.observability.audit_logger import StructuredAuditLogger
@@ -468,7 +469,8 @@ class AgentOrchestrator:
             )
 
     def _try_deterministic_calculation(
-        self, question: QuestionInput, state: AgentState, budget: BudgetController
+        self, question: QuestionInput, state: AgentState, budget: BudgetController,
+        active_tool_names: Sequence[str],
     ) -> float:
         """Resolve an unambiguous calculation via one validated, budgeted P0 call."""
         if (
@@ -484,10 +486,11 @@ class AgentOrchestrator:
         propagation = None
         fragmentation = None
         power = None
-        optical_labels = optical.eligible_labels if optical is not None else ()
+        structured = None
+        selected_labels = optical.eligible_labels if optical is not None else ()
         arguments: dict[str, Any]
         if optical is not None:
-            if not optical_labels:
+            if not selected_labels:
                 return 0.0
             tool_name, kind = "safe_calculator", "optical_link_budget"
             arguments = {"expression": optical.expression, "precision": optical.precision}
@@ -496,6 +499,12 @@ class AgentOrchestrator:
                 return 0.0
             tool_name, kind = "bitwise_calculator", "bitfield"
             arguments = bitfield.arguments
+        elif (structured := build_verified_plan(question)) is not None:
+            if structured.tool_name not in active_tool_names:
+                return 0.0
+            tool_name, kind = structured.tool_name, structured.kind
+            arguments = structured.arguments
+            selected_labels = structured.labels
         else:
             propagation = build_propagation_ratio_plan(question, state.evidences)
             scalar = propagation or build_serial_time_plan(question)
@@ -559,9 +568,12 @@ class AgentOrchestrator:
         ):
             if optical is not None:
                 if optical.verify_limit([(call, result)]) is not None:
-                    resolved = optical_labels[0], optical.rationale(optical_labels)
+                    resolved = selected_labels[0], optical.rationale(selected_labels)
             elif bitfield is not None:
                 resolved = bitfield.resolve(result.data)
+            elif structured is not None:
+                if structured.verifies(call, result):
+                    resolved = selected_labels[0], structured.rationale
             elif fragmentation is not None:
                 resolved = fragmentation.resolve_observation(arguments["expression"], result.data)
             elif power is not None:
@@ -573,7 +585,7 @@ class AgentOrchestrator:
         if resolved is not None:
             label, rationale = resolved
             state.main_candidate = label
-            state.main_candidates = list(optical_labels) if optical_labels else [label]
+            state.main_candidates = list(selected_labels) if selected_labels else [label]
             selected_prob = 1.0 / len(state.main_candidates)
             state.main_option_probs = {
                 option.label: selected_prob if option.label in state.main_candidates else 0.0
@@ -602,8 +614,24 @@ class AgentOrchestrator:
                     "evidence_id": propagation.evidence_id if propagation else None,
                     **(
                         {"arguments": arguments}
-                        if bitfield is not None
+                        if "expression" not in arguments
                         else {"expression": arguments["expression"]}
+                    ),
+                    **(
+                        {
+                            "answers": (
+                                [label.value for label in selected_labels]
+                                if resolved is not None else None
+                            ),
+                            "option_checks": {
+                                option.label.value: option.label in selected_labels
+                                for option in question.options
+                            } if resolved is not None else None,
+                            "tool_call_id": call.call_id,
+                            "tool_name": tool_name,
+                        }
+                        if structured is not None
+                        else {}
                     ),
                     **(
                         {
@@ -629,7 +657,7 @@ class AgentOrchestrator:
                     **(
                         {
                             "answers": (
-                                [label.value for label in optical_labels]
+                                [label.value for label in selected_labels]
                                 if resolved is not None else None
                             ),
                             "budget_db": str(optical.budget_db),
@@ -821,8 +849,16 @@ class AgentOrchestrator:
                         question_id=question.question_id,
                     )
 
+            # Select once so that structured calculations and ReAct share the same cap.
+            active_tool_names = self.tool_registry.select_allowed_tool_names(
+                question,
+                adaptive=self.config.tools_policy.adaptive_selection_enabled,
+                max_tools=self.config.tools_policy.max_active_tools,
+            )
             if not step0_timed_out and state.mandatory_retrieval_executed:
-                tool_latency_ms += self._try_deterministic_calculation(question, state, budget)
+                tool_latency_ms += self._try_deterministic_calculation(
+                    question, state, budget, active_tool_names,
+                )
             calculation_completed = state.main_candidate is not None
 
             # Conditional Adaptive Query Reformulation (FR-016 / M5-T01; off in MVP E05)
@@ -1032,12 +1068,7 @@ class AgentOrchestrator:
             # =================================================================
             if not fast_path_completed:
                 state.current_phase = "PLAN_ACT"
-            active_schemas = self.tool_registry.select_allowed_schemas(
-                question,
-                adaptive=self.config.tools_policy.adaptive_selection_enabled,
-                max_tools=self.config.tools_policy.max_active_tools,
-            )
-            active_tool_names = [s["function"]["name"] for s in active_schemas]
+            active_schemas = self.tool_registry.export_openai_schemas(active_tool_names)
 
             while not step0_timed_out and not fast_path_completed:
                 can_step, stop_reason = budget.can_take_step(state)
@@ -1520,7 +1551,9 @@ class AgentOrchestrator:
                             "unit_converter", "calculate_subnet", "check_same_subnet",
                         }
                         or (
-                            align_res.matched_tool == "safe_calculator"
+                            align_res.matched_tool in {
+                                "safe_calculator", "bitwise_calculator", "convert_number_base",
+                            }
                             and align_res.verified_call_id is not None
                         )
                     ) and (align_res.applied or align_res.reason == "already_aligned")

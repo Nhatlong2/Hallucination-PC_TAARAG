@@ -53,6 +53,10 @@ _SUPPLEMENTAL_DOMAIN_REGEXES: dict[str, tuple[str, ...]] = {
         r"\bcơ\s+số\s*(?:2|8|10|16)\b",
         r"\bbù\s*2\b",
         r"\bphép\s+toán\s+bit\b",
+        # Binary operands may be a spaced parity row, HDLC stream or CAN identifier.
+        r"\b(?:hdlc(?=[\s\S]{0,600}\bchuỗi\s+(?:bit\s+)?gốc\b)|phân\s+xử|kiểm\s+tra\s+cột)"
+        r"\b(?=[\s\S]{0,600}"
+        r"\b[01](?:[ \t]*[01]){2,}\b)",
         r"\bthanh\s+ghi\b",
         r"\bkhung\s+(?:modbus|bản\s+tin|truyền)\b",
         r"\bcrc[-\s]?(?:8|16|32)\b",
