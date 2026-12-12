@@ -334,6 +334,11 @@ class ConvertNumberBaseOutput(BaseModel):
     hex: str
 
 
+def _is_none(value: object) -> bool:
+    """Omit unused polynomial CRC fields from existing TL-011 payloads."""
+    return value is None
+
+
 class BitwiseCalculatorInput(BaseModel):
     """Input schema for ``TL-011 bitwise_calculator``."""
 
@@ -351,6 +356,7 @@ class BitwiseCalculatorInput(BaseModel):
         "PARITY_ODD",
         "CRC16_MODBUS",
         "LRC_MODBUS",
+        "CRC_POLYNOMIAL",
     ]
     operand_a: str | None = None
     operand_b: str | None = None
@@ -359,6 +365,9 @@ class BitwiseCalculatorInput(BaseModel):
         default=None,
         description="Byte hex đầu vào cho CRC16_MODBUS hoặc LRC_MODBUS, ví dụ '01 03 00 00 00 02'.",
     )
+    data_bits: str | None = Field(default=None, exclude_if=_is_none)
+    generator_bits: str | None = Field(default=None, exclude_if=_is_none)
+    generator_polynomial: str | None = Field(default=None, exclude_if=_is_none)
 
 
 class BitwiseCalculatorOutput(BaseModel):
@@ -370,6 +379,12 @@ class BitwiseCalculatorOutput(BaseModel):
     result_hex: str
     result_bin: str = ""
     details: str = ""
+    remainder_bits: str | None = Field(default=None, exclude_if=_is_none)
+    codeword: str | None = Field(default=None, exclude_if=_is_none)
+    generator_bits: str | None = Field(default=None, exclude_if=_is_none)
+    polynomial_degree: int | None = Field(default=None, exclude_if=_is_none)
+    verification_remainder: str | None = Field(default=None, exclude_if=_is_none)
+    verification_passed: bool | None = Field(default=None, exclude_if=_is_none)
 
 
 class ModbusDecoderInput(BaseModel):

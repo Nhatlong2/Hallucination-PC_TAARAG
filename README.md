@@ -37,6 +37,22 @@ Chuyển tiếp toàn bộ đường dẫn từ `/` và giữ các header `X-PC-
 
 Tiếp tục sử dụng dịch vụ đang chạy trên cùng máy. Giao diện dùng tài nguyên cục bộ. Mô hình, bộ truy xuất và công cụ hoạt động ngoại tuyến. Nếu mạng phòng lab không còn truy cập được domain, mở giao diện trực tiếp tại [127.0.0.1:9015](http://127.0.0.1:9015/).
 
+## Cập nhật máy đang chạy bản cũ
+
+Bản web `1.0.1-btc-9015` bổ sung phép chia CRC đa thức và kiểm tra thời gian truyền ký tự UART/Modbus RTU. Trọng số FT-V2 BF16 và chỉ mục v3 giữ nguyên.
+
+Khi máy còn Internet, tải [docker-compose.yml mới](https://raw.githubusercontent.com/Nhatlong2/Hallucination-PC_TAARAG/main/docker-compose.yml) thay cho tệp cũ trong cùng thư mục. Nếu dùng bản clone GitHub, chạy `git pull --ff-only`. Compose cũ ghim mã SHA-256 của image cũ nên chỉ khởi động lại sẽ không nhận bản vá.
+
+Nếu máy chủ mô hình đang hoạt động, đợi lượt suy luận hiện tại kết thúc rồi chạy các lệnh sau để chỉ cập nhật dịch vụ web.
+
+```bash
+docker compose pull web
+docker compose up -d --no-deps web
+docker compose ps web
+```
+
+Đợi `web` báo `healthy` rồi mở lại [giao diện cổng 9015](http://127.0.0.1:9015/). Nếu toàn bộ dịch vụ đang dừng, dùng `docker compose up -d` để khởi động cả hệ thống. Giữ nguyên các volume dữ liệu.
+
 <a id="restart"></a>
 ## Khởi động những lần tiếp theo
 
@@ -70,7 +86,7 @@ Các bước này chỉ dùng để tái tạo gói Docker. Tải 11 phần và 
 (cd ../release-assets && sha256sum -c SHA256SUMS)
 python3.11 scripts/restore_submission_weights.py --parts-dir ../release-assets
 docker build --platform linux/amd64 -f deploy/models.Dockerfile -t nhatlong12cc/pc-taarag-models:ft-v2-74add1b4-v3 .
-docker build --platform linux/amd64 -f deploy/web.Dockerfile -t nhatlong12cc/pc-taarag-app:1.0.0-btc-9015 .
+docker build --platform linux/amd64 -f deploy/web.Dockerfile -t nhatlong12cc/pc-taarag-app:1.0.1-btc-9015 .
 ```
 
 [Image dữ liệu](deploy/models.Dockerfile) chỉ lấy bộ BF16, hai mô hình BGE và chỉ mục. Tệp GGUF được giữ riêng cho bản demo cũ. [Image web](deploy/web.Dockerfile) dùng đúng `requirements.lock.txt`. Khi phát hành bản mới, dùng tag mới và cập nhật digest trong Compose sau khi kiểm tra.

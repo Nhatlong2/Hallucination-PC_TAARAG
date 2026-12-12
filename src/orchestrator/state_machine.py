@@ -67,6 +67,7 @@ from src.orchestrator.fast_path_router import (
     needs_textbook_reference_for_calc,
 )
 from src.orchestrator.propagation_calculation import build_propagation_ratio_plan
+from src.orchestrator.serial_calculation import build_serial_time_plan
 from src.retrieval.hybrid_engine import HybridRetrievalEngine
 from src.retrieval.reformulator import QueryReformulator
 from src.retrieval.sanitizer import sanitize_retrieved_text
@@ -458,10 +459,10 @@ class AgentOrchestrator:
                 },
             )
 
-    def _try_propagation_ratio(
+    def _try_deterministic_calculation(
         self, question: QuestionInput, state: AgentState, budget: BudgetController
     ) -> float:
-        """Resolve a grounded propagation ratio via one validated, budgeted P0 call."""
+        """Resolve an unambiguous calculation via one validated, budgeted P0 call."""
         if (
             self.decision_fusion is not None
             or not self.config.tools_policy.adaptive_selection_enabled
@@ -470,13 +471,17 @@ class AgentOrchestrator:
         calculator = self.tool_registry.get("safe_calculator")
         if calculator is None or calculator.is_stub or not budget.can_call_tool(state)[0]:
             return 0.0
-        plan = build_propagation_ratio_plan(question, state.evidences)
+        propagation = build_propagation_ratio_plan(question, state.evidences)
+        plan = propagation or build_serial_time_plan(question)
         if plan is None or not plan.has_unique_match():
             return 0.0
+        kind = "propagation_ratio" if propagation else "serial_time"
 
         call = self.tool_executor.make_tool_call(
             "safe_calculator", {"expression": plan.expression, "precision": plan.precision}
         )
+        if call.args_hash in state.seen_call_hashes or not budget.can_call_tool(state)[0]:
+            return 0.0
         state.current_phase = "TOOL_EXECUTION"
         state.tool_call_count += 1
         state.seen_call_hashes.add(call.args_hash)
@@ -485,7 +490,6 @@ class AgentOrchestrator:
             call, remaining_time_s=budget.remaining_budget(cap=calculator.timeout_s)
         )
         elapsed = max(result.latency_ms, (self._clock() - started) * 1000.0)
-        self._record_tool_observation(state, call, result)
         value = (result.data or {}).get("result")
         resolved = None
         if (
@@ -505,14 +509,26 @@ class AgentOrchestrator:
                 option.label: float(option.label == label) for option in question.options
             }
             state.main_rationale = rationale
-            state.stop_reason = "deterministic_propagation_ratio"
+            state.stop_reason = f"deterministic_{kind}"
+        elif result.status == "ok":
+            # Never let an unverified observation vote again during Phase 5.
+            result = ToolResult(
+                call_id=call.call_id,
+                tool_name=call.tool_name,
+                status="error",
+                error_code="ERR_COMPUTATION_ERROR",
+                error_message="Could not validate the calculation against the stated quantities.",
+                latency_ms=result.latency_ms,
+                truncated=result.truncated,
+            )
+        self._record_tool_observation(state, call, result)
         if self.audit_logger is not None:
             self.audit_logger.write_event(
-                "propagation_ratio_calculation",
+                f"{kind}_calculation",
                 {
                     "status": "resolved" if resolved is not None else "unconfirmed",
                     "answer": resolved[0].value if resolved is not None else None,
-                    "evidence_id": plan.evidence_id,
+                    "evidence_id": propagation.evidence_id if propagation else None,
                     "expression": plan.expression,
                     "tool_status": result.status,
                 },
@@ -693,15 +709,15 @@ class AgentOrchestrator:
                     )
 
             if not step0_timed_out and state.mandatory_retrieval_executed:
-                tool_latency_ms += self._try_propagation_ratio(question, state, budget)
-            propagation_completed = state.main_candidate is not None
+                tool_latency_ms += self._try_deterministic_calculation(question, state, budget)
+            calculation_completed = state.main_candidate is not None
 
             # Conditional Adaptive Query Reformulation (FR-016 / M5-T01; off in MVP E05)
             # Keep original Step-0 evidence for strongly signalled calculations.
             adaptive_cfg = self.config.retrieval.adaptive_retrieval
             if (
                 not step0_timed_out
-                and not propagation_completed
+                and not calculation_completed
                 and adaptive_cfg.enabled
                 and adaptive_cfg.max_reformulations >= 1
                 and self.query_reformulator is not None
@@ -809,7 +825,7 @@ class AgentOrchestrator:
 
             # Optional zero-param Adaptive Fast-Path (E04 clean One-Shot RAG for strong-evidence
             # theory questions vs E06 ReAct+Tools for tool/diagnostic/weak-evidence questions).
-            fast_path_completed = propagation_completed
+            fast_path_completed = calculation_completed
             fp_cfg = self.config.fast_path
             if fp_cfg.mode == "auto" and not step0_timed_out and ret_resp is not None:
                 effective_ret_resp = ret_resp
@@ -830,11 +846,11 @@ class AgentOrchestrator:
                     weak_evidence_threshold=fp_cfg.weak_evidence_threshold,
                     enable_tool_triggers=fp_cfg.enable_tool_triggers,
                 )
-                if propagation_completed:
+                if calculation_completed:
                     fp_dec = fp_dec.model_copy(
                         update={
                             "route": "agentic_e06",
-                            "reasons": ["deterministic_propagation_ratio"],
+                            "reasons": [state.stop_reason],
                         }
                     )
                 self.last_fast_path_decision = fp_dec
@@ -1375,7 +1391,7 @@ class AgentOrchestrator:
                     fusion_scores = None
                     fused_answers = None
             elif (
-                not propagation_completed
+                not calculation_completed
                 and state.main_candidate is not None
                 and state.tool_history
                 and (is_multi_choice or question.question_type == QuestionType.SINGLE_CHOICE)

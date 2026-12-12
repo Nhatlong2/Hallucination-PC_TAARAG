@@ -69,6 +69,23 @@ def build_main_system_prompt(
     tools_listing = (
         ", ".join(f"`{name}`" for name in clean_tools) if clean_tools else "`submit_answer`"
     )
+    serial_timing_policy = (
+        "- UART/Modbus RTU: b = start + data + parity + stop (bit/ký tự). "
+        "N ký tự theo đề, kể cả phần lẻ. `T_ms = N*b*1000/R` với R tính bằng bit/s. "
+        "Nếu N đếm bit thì bỏ b. Chỉ đổi đơn vị một lần.\n"
+        if "safe_calculator" in clean_tools
+        else ""
+    )
+    crc_policy = (
+        "- **CRC đa thức**: Gọi `bitwise_calculator` ngay lượt đầu với "
+        '`operation="CRC_POLYNOMIAL"`, `data_bits` gốc (không nối 0) và '
+        "`generator_bits` hoặc `generator_polynomial`. "
+        "Đọc `remainder_bits` cho phần dư, `codeword` cho chuỗi truyền. Giữ đủ bit 0 đầu.\n"
+        '- **CRC-16 Modbus RTU / LRC Modbus ASCII**: Gọi `bitwise_calculator` với `hex_bytes` '
+        'và `operation="CRC16_MODBUS"` (byte thấp trước, Lo-Hi) hoặc `operation="LRC_MODBUS"`.\n'
+        if "bitwise_calculator" in clean_tools
+        else ""
+    )
 
     sections = (
         "### 1. PERSONA\n"
@@ -122,14 +139,14 @@ def build_main_system_prompt(
         "Gọi `safe_calculator` ngay ở lượt đầu, đưa về cùng đơn vị trước khi cộng. "
         "Chốt đại lượng trước. Lũy thừa dùng `**`, cấm `^`. "
         "Không dùng `search_by_option` để tìm số liệu của bài tập.\n"
+        f"{serial_timing_policy}"
         "- **Chuyển cơ số hoặc giải mã số bù hai**: Dùng `convert_number_base` với "
         "`from_base` theo đề. Với số có dấu, đặt `signed=true`, `bit_width` theo đề "
         "và đọc `dec_signed`.\n"
         '- **Đổi đơn vị**: Gọi `unit_converter` ngay ở lượt đầu, bỏ `search_by_option` và nhẩm. '
         'So mọi phương án trong một lượt qua `additional_to_units`. '
         '`prefix_standard="si_iec"`, `"binary_legacy"` chỉ khi đề cho 1 KB = 1024 B.\n'
-        '- **CRC-16 Modbus RTU / LRC Modbus ASCII**: Gọi `bitwise_calculator` với `hex_bytes` '
-        'và `operation="CRC16_MODBUS"` (byte thấp trước, Lo-Hi) hoặc `operation="LRC_MODBUS"`.\n'
+        f"{crc_policy}"
         "- **Chia mạng con /27, /28, /29**: Dùng `calculate_subnet`. Với câu chọn nhiều "
         "đáp án, kiểm tra trực tiếp từng phương án thay vì gọi lại mạng cha.\n"
         "- **Bằng chứng ban đầu đã đủ rõ & không cần tính toán**: Không gọi thêm công cụ truy "

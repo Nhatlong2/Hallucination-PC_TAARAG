@@ -5,7 +5,7 @@ with **0 neural parameters** and exact schema parity with ``src/tools/schemas.py
 - ``crc16_modbus``: shared standard Modbus RTU CRC-16 (init ``0xFFFF``, poly ``0xA001``).
 - ``ConvertNumberBaseTool`` (``TL-010``): BIN/OCT/DEC/HEX & two's-complement conversion.
 - ``BitwiseCalculatorTool`` (``TL-011``): ``AND``, ``OR``, ``XOR``, ``NOT``, ``SHL``,
-  ``SHR``, ``GET_BIT``, ``PARITY_EVEN``, ``PARITY_ODD``, ``CRC16_MODBUS``, ``LRC_MODBUS``.
+  ``SHR``, ``GET_BIT``, parity, Modbus CRC/LRC and general polynomial CRC over GF(2).
 - ``ModbusDecoderTool`` (``TL-012``): Modbus RTU (with CRC-16 check) & Modbus/TCP
   (MBAP header + PDU) frame decoder covering FC 01-06, 15, 16 & exceptions ``0x01``-``0x0B``.
 - ``UnitConverterTool`` (``TL-015``): ``Decimal``-based batch conversions across 9 physical
@@ -295,16 +295,142 @@ class ConvertNumberBaseTool(BaseTool):
 # TL-011: bitwise_calculator
 # ---------------------------------------------------------------------------
 
+_MAX_CRC_DATA_BITS = 4096
+_MAX_CRC_DEGREE = 64
+_MAX_POLYNOMIAL_CHARS = 512
+_SUPER_DIGITS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
+_CRC_TERM = re.compile(
+    r"[xX](?:\s*(?:(?:\^|\*\*)\s*([0-9]{1,2})|([⁰¹²³⁴⁵⁶⁷⁸⁹]{1,2})))?"
+)
+
+
+def _crc_invalid(message: str) -> ToolExecutionError:
+    return ToolExecutionError(ToolErrorCode.ERR_INVALID_ARGS, message)
+
+
+def normalize_binary_string(value: str) -> str:
+    """Read a binary string with optional 0b prefix and grouping spaces, retaining zeros."""
+    # Bound the raw text before allocating a second copy, even for whitespace-only inputs.
+    if not isinstance(value, str) or len(value) > 2 * _MAX_CRC_DATA_BITS + 2:
+        raise _crc_invalid("Expected a bounded binary string.")
+    bits = value.strip()
+    if bits.startswith(("0b", "0B")):
+        bits = bits[2:]
+    bits = "".join(bits.split())
+    if len(bits) > _MAX_CRC_DATA_BITS or not re.fullmatch("[01]+", bits):
+        raise _crc_invalid(f"Expected 1 to {_MAX_CRC_DATA_BITS} binary digits.")
+    return bits
+
+
+def _validate_generator(bits: str) -> str:
+    if not (2 <= len(bits) <= _MAX_CRC_DEGREE + 1 and bits[0] == bits[-1] == "1"):
+        raise _crc_invalid(
+            f"Generator must start and end in 1 with degree 1 to {_MAX_CRC_DEGREE}."
+        )
+    return bits
+
+
+def parse_generator_polynomial(value: str) -> str:
+    """Parse a sum of monomials in GF(2)[x] and return MSB-first generator bits."""
+    if not isinstance(value, str) or len(value) > _MAX_POLYNOMIAL_CHARS:
+        raise _crc_invalid(f"Expected a polynomial of at most {_MAX_POLYNOMIAL_CHARS} characters.")
+    expression = re.sub(r"^\s*[gG]\s*\(\s*[xX]\s*\)\s*=", "", value)
+    polynomial = 0
+    for term in expression.split("+"):
+        term = term.strip()
+        if term == "1":
+            degree = 0
+        else:
+            match = _CRC_TERM.fullmatch(term)
+            if match is None:
+                raise _crc_invalid("Expected a sum of 1, x or x raised to a nonnegative integer.")
+            digits = match[1] or match[2] or "1"
+            degree = int(digits.translate(_SUPER_DIGITS))
+            if degree > _MAX_CRC_DEGREE:
+                raise _crc_invalid(f"CRC exponent exceeds {_MAX_CRC_DEGREE}.")
+        # Equal terms cancel pairwise over GF(2).
+        polynomial ^= 1 << degree
+    return _validate_generator(format(polynomial, "b"))
+
+
+def resolve_crc_generator(generator_bits: str | None, generator_polynomial: str | None) -> str:
+    """Reject missing or conflicting generators instead of guessing a CRC variant."""
+    bits = None
+    if generator_bits is not None:
+        bits = _validate_generator(normalize_binary_string(generator_bits))
+    if generator_polynomial is not None:
+        parsed = parse_generator_polynomial(generator_polynomial)
+        if bits is not None and parsed != bits:
+            raise _crc_invalid("generator_bits and generator_polynomial disagree.")
+        return parsed
+    if bits is None:
+        raise _crc_invalid("CRC_POLYNOMIAL requires generator_bits or generator_polynomial.")
+    return bits
+
+
+def gf2_polynomial_remainder(dividend: int, divisor: int) -> int:
+    """Bounded MSB-first polynomial division. Each XOR clears the highest remaining bit."""
+    if (
+        type(dividend) is not int
+        or type(divisor) is not int
+        or dividend < 0
+        or divisor <= 1
+        or dividend.bit_length() > _MAX_CRC_DATA_BITS + _MAX_CRC_DEGREE
+        or divisor.bit_length() > _MAX_CRC_DEGREE + 1
+    ):
+        raise _crc_invalid("Invalid GF(2) division operands.")
+    width = divisor.bit_length()
+    while dividend.bit_length() >= width:
+        dividend ^= divisor << (dividend.bit_length() - width)
+    return dividend
+
+
+def calculate_crc_polynomial(
+    data_bits: str,
+    generator_bits: str | None = None,
+    generator_polynomial: str | None = None,
+) -> BitwiseCalculatorOutput:
+    """Systematic textbook CRC, no reflection, zero initialization and zero final XOR."""
+    data = normalize_binary_string(data_bits)
+    generator = resolve_crc_generator(generator_bits, generator_polynomial)
+    degree = len(generator) - 1
+    divisor = int(generator, 2)
+    remainder = gf2_polynomial_remainder(int(data, 2) << degree, divisor)
+    bits = format(remainder, f"0{degree}b")
+    codeword = data + bits
+    check = gf2_polynomial_remainder(int(codeword, 2), divisor)
+    if check:
+        raise ToolExecutionError(ToolErrorCode.ERR_COMPUTATION_ERROR, "CRC verification failed.")
+
+    # Avoid replicating long messages inside the human-readable trace.
+    details = f"CRC GF(2): G={generator}, r={degree}, R={bits}."
+    if len(data) <= 64:
+        details = f"CRC GF(2): I={data}, G={generator}, r={degree}, R={bits}, codeword={codeword}."
+    return BitwiseCalculatorOutput(
+        result_dec=remainder,
+        result_hex=f"0x{remainder:X}",
+        result_bin=bits,
+        remainder_bits=bits,
+        generator_bits=generator,
+        polynomial_degree=degree,
+        codeword=codeword,
+        verification_remainder=format(check, f"0{degree}b"),
+        verification_passed=check == 0,
+        details=details,
+    )
+
 
 class BitwiseCalculatorTool(BaseTool):
-    """TL-011 bitwise operations, UART parity, and Modbus RTU/ASCII checksums."""
+    """TL-011 bitwise operations, UART parity, polynomial CRC and Modbus checksums."""
 
     tool_id = "TL-011"
     name = "bitwise_calculator"
     priority = "P0"
     description = (
         "Phép toán bit và parity UART. Dùng hex_bytes cho CRC16_MODBUS (RTU, trả byte Lo-Hi) "
-        "và LRC_MODBUS (ASCII). Đổi số có dấu mã bù hai bằng convert_number_base."
+        "và LRC_MODBUS (ASCII). CRC_POLYNOMIAL dùng data_bits và generator_bits hoặc "
+        "generator_polynomial, trả remainder_bits và codeword. "
+        "Đổi số có dấu mã bù hai bằng convert_number_base."
     )
     timeout_s = 1.0
     input_model = BitwiseCalculatorInput
@@ -313,6 +439,14 @@ class BitwiseCalculatorTool(BaseTool):
 
     def execute(self, validated_input: BitwiseCalculatorInput) -> BitwiseCalculatorOutput:
         op = validated_input.operation
+        if op == "CRC_POLYNOMIAL":
+            if validated_input.data_bits is None:
+                raise _crc_invalid("CRC_POLYNOMIAL requires data_bits.")
+            return calculate_crc_polynomial(
+                validated_input.data_bits,
+                validated_input.generator_bits,
+                validated_input.generator_polynomial,
+            )
         if op in ("CRC16_MODBUS", "LRC_MODBUS"):
             raw_hex = validated_input.hex_bytes
             field_name = "hex_bytes"

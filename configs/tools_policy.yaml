@@ -282,6 +282,17 @@ domain_routing_rules:
       - mbap
       - crc
       - crc-16
+      - đa thức sinh
+      - đa thức tạo
+      - đa thức nhị phân
+      - kiểm tra dư vòng
+      - kiểm tra vòng dư
+      - chuỗi bit kiểm tra
+      - modulo 2
+      - generator polynomial
+      - crc remainder
+      - cyclic redundancy check
+      - codeword
       - hex
       - binary
       - octal
@@ -294,6 +305,11 @@ domain_routing_rules:
     regex_patterns:
       - '\b0x[0-9a-fA-F]+\b'
       - '\b0b[01]+\b'
+      - '\b(?:g\s*\(\s*x\s*\)|gf\s*\(\s*2\s*\))'
+      - '\b(?:g\s*=|đa\s+thức\s+(?:sinh|tạo)|generator(?:\s+polynomial)?)\s*(?:[:=]\s*)?(?:0b)?1[01]*1\b'
+      - '\b(?:crc|đa\s+thức|generator|g\s*\(\s*x\s*\)).{0,80}\bx\s*(?:(?:\^|\*\*)\s*\d+|[⁰¹²³⁴⁵⁶⁷⁸⁹]+)\s*\+'
+      - '\b(?:crc|đa\s+thức|phần\s+dư|remainder|codeword|modulo\s+2)\b.{0,80}\b[01]{3,}\b'
+      - '\b[01]{3,}\s+(?:với|dùng|cho|with|by)\s+(?:đa\s+thức|generator|g)\b'
       - '\b(?:[0-9a-fA-F]{2}\s+){3,}[0-9a-fA-F]{2}\b'
     tools:
       - convert_number_base

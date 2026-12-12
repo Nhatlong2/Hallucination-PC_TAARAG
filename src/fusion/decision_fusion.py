@@ -42,8 +42,16 @@ from src.contracts.models import (
     canonicalize_answer_labels,
 )
 from src.fusion.calibration import has_negation_cue
+from src.orchestrator.serial_calculation import build_serial_time_plan
 from src.retrieval.reranker import CrossEncoderScorer
-from src.tools.industrial import _BINARY_LEGACY_BYTE_SCALES, _UNIT_TABLE
+from src.tools.base import ToolExecutionError
+from src.tools.industrial import (
+    _BINARY_LEGACY_BYTE_SCALES,
+    _UNIT_TABLE,
+    gf2_polynomial_remainder,
+    normalize_binary_string,
+    resolve_crc_generator,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -76,12 +84,11 @@ _TECH_TOKEN_RE = re.compile(
 
 _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?\b")
 _HEX_RE = re.compile(r"\b0x[0-9a-fA-F]+\b", flags=re.IGNORECASE)
+_GROUPED_INTEGER = r"\d{1,3}(?:[ \u00a0\u202f]\d{3})+"
 _SCALAR_LITERAL = (
-    r"[+−-]?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+,\d+|\d+(?:\.\d+)?)(?:[eE][+−-]?\d+)?"
+    rf"[+−-]?(?:{_GROUPED_INTEGER}(?:[.,]\d+)?|\d{{1,3}}(?:,\d{{3}})+(?:\.\d+)?"
+    r"|\d+(?:[.,]\d+)?)(?:[eE][+−-]?\d+)?"
 )
-_SCALAR_LEFT_BOUNDARY = r"(?<![0-9A-Za-z_.])"
-_SCALAR_RIGHT_BOUNDARY = r"(?![0-9A-Za-z_]|\.[0-9A-Za-z_.])"
-_SCALAR_NUM_RE = re.compile(rf"{_SCALAR_LEFT_BOUNDARY}({_SCALAR_LITERAL}){_SCALAR_RIGHT_BOUNDARY}")
 _EN_THOUSANDS_RE = re.compile(r"^[+-]?[1-9]\d{0,2}(?:,\d{3})+$")
 _RTU_CRC_PAIR_RE = re.compile(r"\b([0-9A-Fa-f]{2}\s+[0-9A-Fa-f]{2})\b")
 _PHYSICAL_UNIT = (
@@ -97,8 +104,16 @@ _OPTION_PHYSICAL_UNIT_RE = re.compile(
     re.IGNORECASE,
 )
 _SIGNED_BASE_CUES = ("có dấu", "bù 2", "bù hai", "two's complement", "signed", "số âm")
-_UNIT_SCALAR = r"[+−-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)(?:[eE][+−-]?\d+)?"
+_UNIT_SCALAR = rf"[+−-]?(?:(?:{_GROUPED_INTEGER}|\d+)(?:[.,]\d+)?|[.,]\d+)(?:[eE][+−-]?\d+)?"
 _UNIT_PATTERN = "|".join(re.escape(unit) for unit in sorted(_UNIT_TABLE, key=len, reverse=True))
+_MEASUREMENT_SUFFIX = rf"(?:{_UNIT_PATTERN}|{_PHYSICAL_UNIT})(?![\w/]|\.\w)"
+_MEASUREMENT_AFTER_RE = re.compile(rf"[^\S\r\n]*{_MEASUREMENT_SUFFIX}")
+_REQUESTED_DURATION_UNIT_RE = re.compile(
+    r"\b(?:theo|đơn vị|bao nhiêu|tính bằng)\s+(ms|s|[µμun]s)\b"
+)
+_SCALAR_LEFT_BOUNDARY = r"(?<![0-9A-Za-z_.])"
+_SCALAR_RIGHT_BOUNDARY = rf"(?:(?![0-9A-Za-z_]|\.[0-9A-Za-z_.])|(?={_MEASUREMENT_SUFFIX}))"
+_SCALAR_NUM_RE = re.compile(rf"{_SCALAR_LEFT_BOUNDARY}({_SCALAR_LITERAL}){_SCALAR_RIGHT_BOUNDARY}")
 _UNIT_QUANTITY_RE = re.compile(
     rf"(?<![\w.,+−-])(?P<value>{_UNIT_SCALAR})\s*(?P<unit>{_UNIT_PATTERN})"
     r"(?![\w/]|\.\w)"
@@ -311,21 +326,33 @@ def _boundary_phrase_in_text(target: str, haystack: str) -> bool:
     return bool(re.search(pattern, haystack, flags=re.IGNORECASE))
 
 
-def _normalize_scalar_literal(raw: str) -> str:
-    raw = raw.replace("−", "-")
-    if "," in raw and "." not in raw and not _EN_THOUSANDS_RE.match(raw):
+def _normalize_scalar_literal(raw: str, *, measured: bool = False) -> str:
+    raw = "".join(raw.split()).replace("−", "-")
+    # In a measurement a single comma denotes a VN decimal, even at precision 3.
+    # Preserve English grouping for bare integers, multiple commas and mixed ",.".
+    if raw.count(",") == 1 and "." not in raw and (measured or not _EN_THOUSANDS_RE.match(raw)):
         return raw.replace(",", ".")
     return raw.replace(",", "")
 
 
-def _extract_scalar_numbers(text: str) -> list[float]:
+def _normalized_scalar_match(match: re.Match[str]) -> str:
+    measured = _MEASUREMENT_AFTER_RE.match(match.string, match.end()) is not None
+    return _normalize_scalar_literal(match.group(), measured=measured)
+
+
+def _extract_scalar_numbers(text: str, *, compatible_unit: str | None = None) -> list[float]:
     """Extract numeric scalars (EN `.` or VN `,` decimals) while masking IPv4/hex literals."""
     masked = _IPV4_RE.sub(" ", text)
     masked = _HEX_RE.sub(" ", masked)
+    if compatible_unit is not None:
+        masked = _UNIT_QUANTITY_RE.sub(
+            lambda m: m[0] if _UNIT_TABLE[m["unit"]] == _UNIT_TABLE[compatible_unit] else " ",
+            masked,
+        )
     values: list[float] = []
-    for raw in _SCALAR_NUM_RE.findall(masked):
+    for match in _SCALAR_NUM_RE.finditer(masked):
         try:
-            val = float(_normalize_scalar_literal(raw))
+            val = float(_normalized_scalar_match(match))
         except ValueError:
             continue
         if math.isfinite(val):
@@ -347,7 +374,7 @@ def _numbers_match(expected: float, candidate: float, *, rel_tol: float) -> bool
 
 
 def _unit_quantity(match: re.Match[str]) -> tuple[float, str]:
-    value = float(match["value"].replace("−", "-").replace(",", "."))
+    value = float(_normalize_scalar_literal(match["value"], measured=True))
     return value, match["unit"]
 
 
@@ -464,7 +491,7 @@ def _resolve_best_numeric_match(
             return None
         target, option_context = value, context
         try:
-            displayed = Decimal(_normalize_scalar_literal(literal.group()))
+            displayed = Decimal(_normalized_scalar_match(literal))
             distance = abs(Decimal(str(value)) - displayed)
         except DecimalException:
             return None
@@ -850,6 +877,29 @@ def _extract_tool_targets_detailed(
             _ARITHMETIC_QUESTION_RE.search(q_lower)
         )
         res_val = data.get("result")
+        if name == "safe_calculator":
+            # TL-019 returns a scalar. Do not compare a bare magnitude across time scales.
+            scales = {
+                _UNIT_TABLE[m["unit"]][1]
+                for option in question.options
+                for m in _UNIT_QUANTITY_RE.finditer(option.text)
+                if _UNIT_TABLE[m["unit"]][0] == "time"
+            }
+            requested = _REQUESTED_DURATION_UNIT_RE.search(q_lower)
+            if len(scales) > 1 or (
+                scales and requested and _UNIT_TABLE[requested[1]][1] not in scales
+            ):
+                return [], [], None, False
+            if scales:
+                value = _finite_number(res_val)
+                plan = build_serial_time_plan(question)
+                if value is None or (
+                    plan is not None
+                    and (not plan.matches_duration(value) or not plan.has_unique_match())
+                ):
+                    return [], [], None, False
+                # Never let the formatted number vote a second time or bypass unit checks.
+                return [], [value], None, explicit_cue
         if isinstance(res_val, int | float) and not isinstance(res_val, bool):
             numbers.append(float(res_val))
         formatted = data.get("formatted")
@@ -937,6 +987,14 @@ def compute_tool_consistency(
     ordered_options = sorted(question.options, key=lambda opt: opt.label.value)
     if not tool_history or len(ordered_options) < 2:
         return None
+
+    # CRC bit strings are width-sensitive. Never fall back to numeric voting
+    # (including intermediate XORs) when the CRC cannot be verified.
+    crc = _crc_polynomial_alignment(question, tool_history)
+    if crc is not None:
+        if crc.aligned_label is None:
+            return None
+        return {opt.label: float(opt.label == crc.aligned_label) for opt in ordered_options}
 
     hits: dict[AnswerLabel, float] = {opt.label: 0.0 for opt in ordered_options}
     option_numbers: dict[AnswerLabel, list[float]] = {
@@ -1030,6 +1088,167 @@ class ToolOptionAlignmentResult:
 def _has_option_negation_question_cue(question_text: str) -> bool:
     """Detect a request to choose a false or excluded option before tool alignment."""
     return bool(_OPTION_NEGATION_QUESTION_RE.search(question_text))
+
+
+# Bind inputs to their roles in the stem. A substring in the other operand,
+# the requested bit count, or the answer options is not evidence.
+_CRC_BITS = r"(?:0b)?[01]+(?: [01]+)*"
+_CRC_DATA_RE = re.compile(
+    r"\b(?:[idm](?:\(x\))?\s*[:=]|(?:chuỗi(?: bit)?|dãy bit|thông tin|dữ liệu|bản tin|"
+    r"cần truyền|data(?:[ _]bits)?|message|input|crc của|cho|for|of)\b\s*(?:[:=]|là\b|is\b)?)"
+    rf"\s*({_CRC_BITS})(?!\w|[.,]\d)"
+)
+_CRC_GENERATOR_RE = re.compile(
+    r"\b(?:g\b(?:\s*\(\s*x\s*\))?|đa thức (?:sinh|tạo)|generator(?:[ _](?:bits|polynomial))?)"
+    r"\s*(?:[:=]|là\b|is\b)?\s*"
+    rf"({_CRC_BITS}|[x1][x0-9⁰¹²³⁴⁵⁶⁷⁸⁹ ^*+\-]*)(?!\w|\s*[+*^/-])"
+)
+_CRC_TARGETS = {
+    "remainder_bits": re.compile(
+        r"\b(?:phần dư|số dư|chuỗi dư|bit kiểm tra|(?:bits?|r) (?:được )?(?:gắn |dán )?"
+        r"(?:thêm|ghép|nối) vào cuối|remainder|check bits?|crc bits?|fcs)\b"
+    ),
+    "codeword": re.compile(
+        r"\b(?:code ?word|từ mã|transmitted (?:bits?|frame|message)|"
+        r"(?:chuỗi(?: bit)?|dãy bit|bản tin|khung) (?:(?:thực sự )?(?:được )?(?:truyền|gửi) đi"
+        r"|thực sự (?:được )?(?:truyền|gửi)"
+        r"|sau (?:khi )?(?:được )?(?:mã hóa|mã hoá|thêm|ghép|gắn|nối)))\b"
+    ),
+    "polynomial_degree": re.compile(
+        r"\b(?:bậc (?:của )?(?:đa thức|g\b)|degree of (?:the )?(?:generator|polynomial|g\b))"
+    ),
+}
+_CRC_UNSUPPORTED_RE = re.compile(
+    r"\b(?:modbus|ccitt|crc[ -]?\d+|refin|refout|reflect\w*|xorout|init|lsb[- ]first|"
+    r"phản chiếu|đảo bit|khởi tạo|xor cuối|sai|không|not|incorrect|false|"
+    r"số bit|bao nhiêu bit|độ dài|number of bits|how many bits)\b"
+)
+_CRC_WIDTH_RE = re.compile(r"\b(?:r|phần dư|crc) (?:gồm |dài |có )?\(?(\d+) bits?\b")
+
+
+def _crc_requested_field(stem: str) -> str | None:
+    """Distinguish the check bits, encoded message and polynomial degree."""
+    if _CRC_UNSUPPORTED_RE.search(stem) or _has_option_negation_question_cue(stem):
+        return None
+    fields = [field for field, pattern in _CRC_TARGETS.items() if pattern.search(stem)]
+    if len(fields) == 1:
+        return fields[0]
+    if not fields and re.search(
+        r"\b(?:(?:tính|tìm|xác định|calculate|find|compute) (?:mã |the )?crc"
+        r"|crc (?:là|bằng|cần thêm)|giá trị crc)\b",
+        stem,
+    ):
+        return "remainder_bits"
+    return None
+
+
+def _crc_check_result(
+    call: ToolCall, res: ToolResult, data: str, generator: str,
+) -> str | None:
+    """Reject mismatched inputs, truncated observations and inconsistent codewords."""
+    if (
+        res.status != "ok" or res.truncated or not res.data
+        or res.call_id != call.call_id or res.tool_name != call.tool_name
+    ):
+        return "crc_verification_failed"
+    try:
+        if normalize_binary_string(call.arguments.get("data_bits", "")) != data:
+            return "crc_data_mismatch"
+        if resolve_crc_generator(
+            call.arguments.get("generator_bits"), call.arguments.get("generator_polynomial")
+        ) != generator:
+            return "crc_generator_mismatch"
+    except ToolExecutionError:
+        return "crc_verification_failed"
+
+    result = res.data
+    degree = len(generator) - 1
+    bits = result.get("remainder_bits")
+    if (
+        result.get("verification_passed") is not True
+        or result.get("verification_remainder") != "0" * degree
+        or result.get("generator_bits") != generator
+        or type(result.get("polynomial_degree")) is not int
+        or result["polynomial_degree"] != degree
+        or not isinstance(bits, str) or len(bits) != degree or not re.fullmatch("[01]+", bits)
+        or result.get("result_bin") != bits
+        or result.get("codeword") != data + bits
+        or gf2_polynomial_remainder(int(data + bits, 2), int(generator, 2)) != 0
+    ):
+        return "crc_verification_failed"
+    return None
+
+
+def _crc_polynomial_alignment(
+    question: QuestionInput,
+    tool_history: Sequence[tuple[ToolCall, ToolResult]],
+    candidate: AnswerLabel | None = None,
+) -> ToolOptionAlignmentResult | None:
+    """Share the exact same verified CRC match between alignment and T(a)."""
+    calls = [
+        (call, res) for call, res in tool_history
+        if call.tool_name == "bitwise_calculator"
+        and call.arguments.get("operation") == "CRC_POLYNOMIAL"
+    ]
+    if not calls:
+        return None
+    unchanged = ToolOptionAlignmentResult(False, candidate, candidate)
+    stem = " ".join(normalize("NFC", question.question_text).lower().split()).replace("`", "")
+    field = _crc_requested_field(stem)
+    if question.question_type != QuestionType.SINGLE_CHOICE or field is None:
+        return replace(unchanged, reason="crc_ambiguous_target")
+    try:
+        inputs = {normalize_binary_string(bits) for bits in _CRC_DATA_RE.findall(stem)}
+    except ToolExecutionError:
+        return replace(unchanged, reason="crc_data_mismatch")
+    if len(inputs) != 1:
+        return replace(unchanged, reason="crc_data_mismatch")
+    try:
+        generators = {
+            resolve_crc_generator(None, expr) if "x" in expr else resolve_crc_generator(expr, None)
+            for expr in _CRC_GENERATOR_RE.findall(stem)
+        }
+    except ToolExecutionError:
+        return replace(unchanged, reason="crc_generator_mismatch")
+    if len(generators) != 1:
+        return replace(unchanged, reason="crc_generator_mismatch")
+    data, generator = inputs.pop(), generators.pop()
+    if any(width != str(len(generator) - 1) for width in _CRC_WIDTH_RE.findall(stem)):
+        return replace(unchanged, reason="crc_ambiguous_target")
+    # Every observation must agree with the same data and generator. A fixed
+    # width remainder that makes the codeword divisible by G is unique.
+    for call, result in calls:
+        failure = _crc_check_result(call, result, data, generator)
+        if failure:
+            return replace(unchanged, reason=failure)
+    result_data = calls[0][1].data
+    assert result_data is not None
+    target = str(result_data[field])
+    matches: list[AnswerLabel] = []
+    for option in question.options:
+        text = option.text.strip()
+        if field != "polynomial_degree":
+            try:
+                text = normalize_binary_string(text)
+            except ToolExecutionError:
+                continue
+        if text == target:
+            matches.append(option.label)
+    if len(matches) != 1:
+        return replace(unchanged, reason="crc_ambiguous_option_match")
+    label = matches[0]
+    return ToolOptionAlignmentResult(
+        applied=candidate is not None and candidate != label,
+        original_label=candidate,
+        aligned_label=label,
+        matched_tool="bitwise_calculator",
+        matched_target=target,
+        reason=(
+            "crc_already_aligned"
+            if label == candidate
+            else "authoritative_crc_polynomial_alignment"
+        ),
+    )
 
 
 def _grounded_unit_source(
@@ -1412,6 +1631,9 @@ def align_multi_choice_with_tool_outputs(
     if not tool_history:
         return replace(unchanged, reason="no_tool_history")
 
+    if _crc_polynomial_alignment(question, tool_history) is not None:
+        return replace(unchanged, reason="crc_ambiguous_target")
+
     subnet_statements = _align_multi_choice_subnet_statements(question, unchanged, tool_history)
     if subnet_statements is not None:
         return subnet_statements
@@ -1512,7 +1734,12 @@ def align_multi_choice_with_tool_outputs(
 
 
 _ARITHMETIC_QUESTION_RE = re.compile(
-    r"\b(?:tính|bao nhiêu|bằng mấy|calculate|compute|how (?:much|many))\b"
+    r"\b(?:tính|bao nhiêu|bao lâu|bằng mấy|calculate|compute|how (?:much|many))\b"
+)
+_ROUNDING_DIGITS_RE = re.compile(
+    r"\blàm\s+tròn\s+(?:(?:đến|tới|với)\s+)?\d+\s+(?:chữ\s+)?số\s+"
+    r"(?:thập\s+phân|sau\s+dấu\s+(?:phẩy|chấm))\b",
+    re.IGNORECASE,
 )
 _ARITHMETIC_OPERATION_CUES = {
     ast.Add: r"\b(?:tổng|cộng với|sum|add)\b",
@@ -1655,7 +1882,14 @@ def _safe_calculator_input_grounded(
         and isinstance(node.value, int | float)
         and not isinstance(node.value, bool)
     }
-    question_text = question_text.replace("−", "-")
+    question_text = _ROUNDING_DIGITS_RE.sub(" ", question_text.replace("−", "-"))
+    # Grouped literals are extractable in any answer. Grant new calculator override
+    # authority only for explicit operations or operands with a rate/time context.
+    if not requested_ops and re.search(_GROUPED_INTEGER, question_text) and not any(
+        _UNIT_TABLE[m["unit"]][0] in {"data_rate", "time"}
+        for m in _UNIT_QUANTITY_RE.finditer(question_text)
+    ):
+        return False
     encoded_values = {
         int(value, 0)
         for value in _BITWISE_INT_RE.findall(question_text)
@@ -1848,8 +2082,9 @@ def _rationale_derives_candidate_from_tool_result(
         ):
             continue
         try:
+            measured = _MEASUREMENT_AFTER_RE.match(rationale, step.end()) is not None
             left, right, stated = (
-                float(_normalize_scalar_literal(text))
+                float(_normalize_scalar_literal(text, measured=measured))
                 for text in step.group("left", "right", "result")
             )
             if (
@@ -1957,6 +2192,10 @@ def align_answer_with_tool_outputs(
             aligned_label=candidate_label,
             reason="insufficient_options",
         )
+
+    crc = _crc_polynomial_alignment(question, tool_history, candidate_label)
+    if crc is not None:
+        return crc
 
     option_numbers: dict[AnswerLabel, list[float]] = {
         opt.label: _extract_scalar_numbers(opt.text) for opt in ordered_options
@@ -2075,9 +2314,16 @@ def align_answer_with_tool_outputs(
         corroborated = False
         if rationale:
             if target_num_val is not None:
+                evidence = rationale_numbers
+                quantity = _parse_unit_option(option_texts[aligned_label].removesuffix("."))
+                if (
+                    call.tool_name == "safe_calculator" and quantity is not None
+                    and _UNIT_TABLE[quantity[1]][0] == "time"
+                ):
+                    evidence = _extract_scalar_numbers(rationale, compatible_unit=quantity[1])
                 corroborated = any(
                     _numbers_match(target_num_val, rn, rel_tol=rel_tol)
-                    for rn in rationale_numbers
+                    for rn in evidence
                 )
             elif target_disp:
                 corroborated = _boundary_phrase_in_text(target_disp, rationale)

@@ -64,6 +64,23 @@ _BINARY_CALC_INTENT_RE = re.compile(
 )
 _MODBUS_RE = re.compile(r"\bmodbus\b", re.IGNORECASE)
 
+# A CRC mention alone is often a theory question. Require a concrete operand
+# in the stem, not just binary-looking answer choices or a Modbus byte frame.
+_CRC_TOPIC_RE = re.compile(
+    r"\b(?:crc(?![-\s]*(?:16|32)\b|\s+modbus\b)|kiểm\s+tra\s+(?:dư\s+vòng|vòng\s+dư)|"
+    r"chuỗi\s+bit\s+kiểm\s+tra|"
+    r"đa\s+thức\s+(?:sinh|tạo|nhị\s+phân)|modulo\s+2|generator\s+polynomial|"
+    r"cyclic\s+redundancy\s+check|codeword)\b"
+    r"|\b(?:g\s*\(\s*x\s*\)|gf\s*\(\s*2\s*\))"
+    r"|\bi\s*=\s*(?:0b)?[01]+\b.{0,80}\bg\s*=\s*(?:0b)?1[01]*1\b",
+    re.IGNORECASE,
+)
+_CRC_OPERAND_RE = re.compile(
+    r"\bx\s*(?:(?:\^|\*\*)\s*\d+|[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\+\s*1\b)"
+    r"|\b(?:[ig]\s*=\s*[01]+|0b[01]+|[01]{3,})\b(?!\s*(?:[kmg]?bps|[kmg]?bit/s|baud)\b)",
+    re.IGNORECASE,
+)
+
 _DIAGNOSTIC_LOG_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"%[A-Z]+-\d-[A-Z0-9_]+"),
     re.compile(r"\bERR_[A-Z0-9_]+\b"),
@@ -294,6 +311,8 @@ def has_deterministic_calc_trigger(question: QuestionInput) -> list[str]:
         (has_ipv4 or has_prefix) and network_intent and not _REFERENCE_LOOKUP_RE.search(text)
     ):
         reasons.append("network_ip_subnet")
+    if _CRC_TOPIC_RE.search(text) and _CRC_OPERAND_RE.search(text):
+        return [*reasons, "crc_polynomial_calculation"]
     binary_intent = _BINARY_CALC_INTENT_RE.search(text)
     has_stem_bin_literal = any(pattern.search(text) for pattern in _BINARY_LITERAL_PATTERNS)
     options_with_bin_literal = sum(
