@@ -1,0 +1,144 @@
+# Hallucination · AI4Industry 2026 | Linux AMD64, NVIDIA L40S or equivalent.
+# This file is self-contained. No checkout, .env, bind mounts or build required.
+name: hallucination-9015
+
+x-offline: &offline
+  HF_HUB_OFFLINE: "1"
+  TRANSFORMERS_OFFLINE: "1"
+  HF_DATASETS_OFFLINE: "1"
+  VLLM_DO_NOT_TRACK: "1"
+  DO_NOT_TRACK: "1"
+  TOKENIZERS_PARALLELISM: "false"
+
+x-gpu: &gpu
+  resources:
+    reservations:
+      devices:
+        - driver: nvidia
+          count: 1
+          capabilities: [gpu]
+
+services:
+  assets:
+    image: nhatlong12cc/pc-taarag-models:ft-v2-74add1b4-v3@sha256:f80b9dc942d3a5332306d0283ba0d45293ee958e4c22e43ab5950e91ec430290
+    platform: linux/amd64
+    pull_policy: missing
+    network_mode: none
+    restart: "no"
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    # Docker seeds the empty volumes from this image. Its entrypoint checks
+    # their contents against the checksum list baked outside the volumes.
+    volumes:
+      - models-ft-v2:/models:ro
+      - index-v3:/data/index:ro
+
+  local-llm-server:
+    image: vllm/vllm-openai:v0.34.0@sha256:cf5b2fdd087eb4f6d261736967cc5cde974bd22ff4df50365f8fa419b6b4c484
+    platform: linux/amd64
+    pull_policy: missing
+    depends_on:
+      assets:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    deploy: *gpu
+    shm_size: 4gb
+    networks: [inference]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - models-ft-v2:/models:ro
+    environment: *offline
+    command:
+      - /models/Qwen3-4B-Instruct-2507-ft-v2
+      - --served-model-name
+      - main-agent
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --dtype
+      - bfloat16
+      - --max-model-len
+      - "16384"
+      - --gpu-memory-utilization
+      - "0.70"
+      - --max-num-seqs
+      - "4"
+      - --enable-prefix-caching
+      - --enable-auto-tool-choice
+      - --tool-call-parser
+      - hermes
+      - --seed
+      - "42"
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).close()"
+      interval: 10s
+      timeout: 6s
+      start_period: 5m
+      retries: 30
+
+  web:
+    image: nhatlong12cc/pc-taarag-app:1.0.0-btc-9015@sha256:475fb772c89200dbe88f4a6083e409e7b94e1789ddb26e0389c13c0f74130b25
+    platform: linux/amd64
+    pull_policy: missing
+    depends_on:
+      assets:
+        condition: service_completed_successfully
+      local-llm-server:
+        condition: service_healthy
+    restart: unless-stopped
+    deploy: *gpu
+    networks: [inference, frontend]
+    ports:
+      - "9015:8080"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    volumes:
+      - models-ft-v2:/models:ro
+      - index-v3:/data/index:ro
+      - audit:/logs
+    environment:
+      <<: *offline
+      PC_TAARAG_ENV: competition
+      PC_TAARAG_TOOL_MODE: real
+      PC_TAARAG_HW_PROFILE: TIER_HIGH
+      PC_TAARAG_LLM_ENGINE: vllm
+      PC_TAARAG_CONFIG: /app/configs/competition_ft_v2.yaml
+      PC_TAARAG_BTC_WEB: "1"
+      PC_TAARAG_DEMO_PROFILE: adaptive_fast_path_off
+      PC_TAARAG_FAST_PATH_RERANK_THRESHOLD: "0.45"
+      PARAMETER_MANIFEST: /models/parameter_manifest.json
+      LLM_BASE_URL: http://local-llm-server:8000/v1
+      SERVED_MODEL_NAME: main-agent
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import json, sys, urllib.request;
+          s=json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/demo/status', timeout=5));
+          sys.exit(0 if s['real_inference_ready'] and s['offline_locked'] and
+          s['active_profile_id']=='adaptive_fast_path_off' else 1)
+      interval: 15s
+      timeout: 8s
+      start_period: 3m
+      retries: 12
+
+networks:
+  inference:
+    internal: true
+  frontend:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+
+volumes:
+  models-ft-v2:
+  index-v3:
+  audit:

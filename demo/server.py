@@ -479,6 +479,10 @@ def _make_demo_handler(
     audit_log_path: Path | None,
     pipeline_router: DemoPipelineRouter | None = None,
 ) -> type[BaseHTTPRequestHandler]:
+    # The shared lab endpoint exposes only the competition profile. The
+    # original local demo can still switch profiles and look up past runs.
+    shared_web = os.environ.get("PC_TAARAG_BTC_WEB") == "1"
+
     class _DemoHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "PC-TAARAG-Demo"
@@ -554,7 +558,15 @@ def _make_demo_handler(
 
             if path == "/api/demo/status":
                 refresh = query.get("refresh", ["0"])[0] in {"1", "true", "yes"}
-                self._send_json(HTTPStatus.OK, status_provider.get_status(refresh=refresh))
+                status = status_provider.get_status(refresh=refresh)
+                if shared_web:
+                    status["switching_supported"] = False
+                    status["available_profiles"] = []
+                self._send_json(HTTPStatus.OK, status)
+                return
+
+            if shared_web and path in {"/api/demo/configs", "/api/demo/fixtures"}:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
                 return
 
             if path == "/api/demo/configs":
@@ -584,12 +596,20 @@ def _make_demo_handler(
                 qid = (query.get("question_id", [""])[0] or "").strip() or None
                 trace_id = (query.get("trace_id", [""])[0] or "").strip() or None
                 req_run_id = (query.get("run_id", [""])[0] or "").strip() or None
+                if shared_web and not trace_id:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "trace_id required"})
+                    return
                 trace = service.get_trace(
                     question_id=qid,
                     trace_id=trace_id,
                     run_id=req_run_id,
                 )
-                if trace is None and audit_log_path is not None and qid is not None:
+                if (
+                    not shared_web
+                    and trace is None
+                    and audit_log_path is not None
+                    and qid is not None
+                ):
                     adapter_cfg = service.adapter_config()
                     trace = read_sanitized_trace_from_audit(
                         audit_log_path,
@@ -641,6 +661,14 @@ def _make_demo_handler(
 
         def do_POST(self) -> None:  # noqa: N802
             path = urllib.parse.urlsplit(self.path).path
+            if shared_web:
+                requested = self.headers.get("X-PC-TAARAG-Profile-Id", "").strip()
+                if path == "/api/demo/config" or (
+                    requested and requested != DEFAULT_DEMO_PIPELINE_PROFILE_ID
+                ):
+                    self.close_connection = True
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "Fixed competition profile"})
+                    return
             if path == "/api/demo/config":
                 if pipeline_router is None:
                     self._send_json(

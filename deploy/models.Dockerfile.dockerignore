@@ -1,0 +1,9 @@
+**
+!frozen_models/parameter_manifest.json
+!frozen_models/Qwen3-4B-Instruct-2507-ft-v2/**
+!frozen_models/bge-m3/**
+!frozen_models/bge-reranker-v2-m3/**
+!data/frozen_index/**
+**/.restore-*
+**/__pycache__/
+**/*.pyc

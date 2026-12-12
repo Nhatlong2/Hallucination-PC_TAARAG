@@ -602,6 +602,10 @@
       return;
     }
     const payload = built.payload;
+    // The shared GPU endpoint has a tighter deadline than the local demo.
+    payload.time_budget_seconds = Math.min(
+      payload.time_budget_seconds, state.status?.max_time_budget_s ?? 60
+    );
 
     archiveCurrentResult();
     resetResultPanelForRun(payload.time_budget_seconds);
