@@ -39,7 +39,9 @@ Tiếp tục sử dụng dịch vụ đang chạy trên cùng máy. Giao diện 
 
 ## Cập nhật máy đang chạy bản cũ
 
-Bản web `1.0.1-btc-9015` bổ sung phép chia CRC đa thức và kiểm tra thời gian truyền ký tự UART/Modbus RTU. Trọng số FT-V2 BF16 và chỉ mục v3 giữ nguyên.
+Bản web `1.0.2-btc-9015` bổ sung CALC-FIX-14 đến CALC-FIX-18 cho năm dạng bài gồm tải bus, tách trường bit, phân mảnh khung, công suất điện trở song song và dự phòng suy hao tuyến quang. Bản này giữ các bản vá CRC và UART/Modbus RTU của `1.0.1`.
+
+**Máy đã có bản 1.0.1 chỉ cần cập nhật dịch vụ `web`.** Docker dùng lại các lớp image còn lưu trên máy. FT-V2 BF16, hai mô hình BGE, chỉ mục v3, vLLM và các volume giữ nguyên.
 
 Khi máy còn Internet, tải [docker-compose.yml mới](https://raw.githubusercontent.com/Nhatlong2/Hallucination-PC_TAARAG/main/docker-compose.yml) thay cho tệp cũ trong cùng thư mục. Nếu dùng bản clone GitHub, chạy `git pull --ff-only`. Compose cũ ghim mã SHA-256 của image cũ nên chỉ khởi động lại sẽ không nhận bản vá.
 
@@ -51,7 +53,7 @@ docker compose up -d --no-deps web
 docker compose ps web
 ```
 
-Đợi `web` báo `healthy` rồi mở lại [giao diện cổng 9015](http://127.0.0.1:9015/). Nếu toàn bộ dịch vụ đang dừng, dùng `docker compose up -d` để khởi động cả hệ thống. Giữ nguyên các volume dữ liệu.
+Đợi `docker compose ps web` hiển thị phiên bản `1.0.2-btc-9015` và trạng thái `healthy` rồi mở lại [giao diện cổng 9015](http://127.0.0.1:9015/). Nếu toàn bộ dịch vụ đang dừng, dùng `docker compose up -d` để khởi động cả hệ thống. Giữ nguyên các volume dữ liệu.
 
 <a id="restart"></a>
 ## Khởi động những lần tiếp theo
@@ -86,7 +88,7 @@ Các bước này chỉ dùng để tái tạo gói Docker. Tải 11 phần và 
 (cd ../release-assets && sha256sum -c SHA256SUMS)
 python3.11 scripts/restore_submission_weights.py --parts-dir ../release-assets
 docker build --platform linux/amd64 -f deploy/models.Dockerfile -t nhatlong12cc/pc-taarag-models:ft-v2-74add1b4-v3 .
-docker build --platform linux/amd64 -f deploy/web.Dockerfile -t nhatlong12cc/pc-taarag-app:1.0.1-btc-9015 .
+docker build --platform linux/amd64 -f deploy/web.Dockerfile -t nhatlong12cc/pc-taarag-app:1.0.2-btc-9015 .
 ```
 
 [Image dữ liệu](deploy/models.Dockerfile) chỉ lấy bộ BF16, hai mô hình BGE và chỉ mục. Tệp GGUF được giữ riêng cho bản demo cũ. [Image web](deploy/web.Dockerfile) dùng đúng `requirements.lock.txt`. Khi phát hành bản mới, dùng tag mới và cập nhật digest trong Compose sau khi kiểm tra.

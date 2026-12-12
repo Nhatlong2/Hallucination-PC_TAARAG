@@ -55,7 +55,9 @@ from src.fusion.decision_fusion import (
 )
 from src.observability.audit_logger import StructuredAuditLogger
 from src.observability.hw_monitor import HardwareMonitor
+from src.orchestrator.bitfield_calculation import build_bitfield_plan
 from src.orchestrator.budget import BudgetController
+from src.orchestrator.bus_utilization import build_bus_utilization_plan
 from src.orchestrator.context_compressor import (
     MAX_WORKING_MEMORY_EVIDENCES,
     ContextCompressor,
@@ -66,6 +68,12 @@ from src.orchestrator.fast_path_router import (
     has_deterministic_calc_trigger,
     needs_textbook_reference_for_calc,
 )
+from src.orchestrator.frame_fragmentation import (
+    asks_frame_fragmentation,
+    build_frame_fragmentation_plan,
+)
+from src.orchestrator.optical_link_budget import build_optical_link_budget_plan
+from src.orchestrator.parallel_power_calculation import build_parallel_power_plan
 from src.orchestrator.propagation_calculation import build_propagation_ratio_plan
 from src.orchestrator.serial_calculation import build_serial_time_plan
 from src.retrieval.hybrid_engine import HybridRetrievalEngine
@@ -466,20 +474,70 @@ class AgentOrchestrator:
         if (
             self.decision_fusion is not None
             or not self.config.tools_policy.adaptive_selection_enabled
+            or not budget.can_call_tool(state)[0]
         ):
             return 0.0
-        calculator = self.tool_registry.get("safe_calculator")
-        if calculator is None or calculator.is_stub or not budget.can_call_tool(state)[0]:
-            return 0.0
-        propagation = build_propagation_ratio_plan(question, state.evidences)
-        plan = propagation or build_serial_time_plan(question)
-        if plan is None or not plan.has_unique_match():
-            return 0.0
-        kind = "propagation_ratio" if propagation else "serial_time"
 
-        call = self.tool_executor.make_tool_call(
-            "safe_calculator", {"expression": plan.expression, "precision": plan.precision}
-        )
+        bitfield = build_bitfield_plan(question)
+        optical = build_optical_link_budget_plan(question)
+        scalar = None
+        propagation = None
+        fragmentation = None
+        power = None
+        optical_labels = optical.eligible_labels if optical is not None else ()
+        arguments: dict[str, Any]
+        if optical is not None:
+            if not optical_labels:
+                return 0.0
+            tool_name, kind = "safe_calculator", "optical_link_budget"
+            arguments = {"expression": optical.expression, "precision": optical.precision}
+        elif bitfield is not None:
+            if not bitfield.has_unique_match():
+                return 0.0
+            tool_name, kind = "bitwise_calculator", "bitfield"
+            arguments = bitfield.arguments
+        else:
+            propagation = build_propagation_ratio_plan(question, state.evidences)
+            scalar = propagation or build_serial_time_plan(question)
+            kind = "propagation_ratio" if propagation else "serial_time"
+            if scalar is None:
+                scalar = build_bus_utilization_plan(question)
+                kind = "bus_utilization"
+            if scalar is None:
+                fragmentation = build_frame_fragmentation_plan(question)
+                scalar = fragmentation
+                kind = "frame_fragmentation"
+                if (
+                    self.audit_logger is not None
+                    and question.question_type == QuestionType.SINGLE_CHOICE
+                    and (fragmentation is None or not fragmentation.has_unique_match())
+                    and asks_frame_fragmentation(question)
+                ):
+                    self.audit_logger.write_event(
+                        "frame_fragmentation_calculation",
+                        {
+                            "status": "skipped",
+                            "reason": (
+                                "unsupported_frame_specification"
+                                if fragmentation is None
+                                else "no_unique_matching_option"
+                            ),
+                        },
+                        question_id=question.question_id,
+                    )
+            if scalar is None:
+                power = build_parallel_power_plan(question)
+                kind = "parallel_power"
+            plan = scalar or power
+            if plan is None or not plan.has_unique_match():
+                return 0.0
+            tool_name = "safe_calculator"
+            arguments = {"expression": plan.expression, "precision": plan.precision}
+
+        calculator = self.tool_registry.get(tool_name)
+        if calculator is None or calculator.is_stub:
+            return 0.0
+        call = self.tool_executor.make_tool_call(tool_name, arguments)
         if call.args_hash in state.seen_call_hashes or not budget.can_call_tool(state)[0]:
             return 0.0
         state.current_phase = "TOOL_EXECUTION"
@@ -490,23 +548,36 @@ class AgentOrchestrator:
             call, remaining_time_s=budget.remaining_budget(cap=calculator.timeout_s)
         )
         elapsed = max(result.latency_ms, (self._clock() - started) * 1000.0)
-        value = (result.data or {}).get("result")
         resolved = None
         if (
             result.status == "ok"
             and result.call_id == call.call_id
             and result.tool_name == call.tool_name
             and not result.truncated
-            and type(value) in (int, float)
+            and isinstance(result.data, dict)
             and not budget.is_hard_timeout_reached()
         ):
-            resolved = plan.resolve(value)
+            if optical is not None:
+                if optical.verify_limit([(call, result)]) is not None:
+                    resolved = optical_labels[0], optical.rationale(optical_labels)
+            elif bitfield is not None:
+                resolved = bitfield.resolve(result.data)
+            elif fragmentation is not None:
+                resolved = fragmentation.resolve_observation(arguments["expression"], result.data)
+            elif power is not None:
+                quantity = power.verified_calculation(call, result, power.output_unit)
+                if quantity is not None:
+                    resolved = power.resolve(quantity)
+            elif scalar is not None and type(value := result.data.get("result")) in (int, float):
+                resolved = scalar.resolve(value)
         if resolved is not None:
             label, rationale = resolved
             state.main_candidate = label
-            state.main_candidates = [label]
+            state.main_candidates = list(optical_labels) if optical_labels else [label]
+            selected_prob = 1.0 / len(state.main_candidates)
             state.main_option_probs = {
-                option.label: float(option.label == label) for option in question.options
+                option.label: selected_prob if option.label in state.main_candidates else 0.0
+                for option in question.options
             }
             state.main_rationale = rationale
             state.stop_reason = f"deterministic_{kind}"
@@ -529,7 +600,49 @@ class AgentOrchestrator:
                     "status": "resolved" if resolved is not None else "unconfirmed",
                     "answer": resolved[0].value if resolved is not None else None,
                     "evidence_id": propagation.evidence_id if propagation else None,
-                    "expression": plan.expression,
+                    **(
+                        {"arguments": arguments}
+                        if bitfield is not None
+                        else {"expression": arguments["expression"]}
+                    ),
+                    **(
+                        {
+                            "frame_count": fragmentation.frame_count,
+                            "last_frame_payload_bytes": fragmentation.last_payload,
+                            "overhead_bytes_per_frame": fragmentation.overhead,
+                            "expected_total_bytes": fragmentation.total_bytes,
+                        }
+                        if fragmentation is not None
+                        else {}
+                    ),
+                    **(
+                        {
+                            "resistor_count": power.count,
+                            "equivalent_resistance_ohm": str(power.equivalent_resistance),
+                            "power_w": str(power.watts),
+                            "output_unit": power.output_unit,
+                            "tool_call_id": call.call_id,
+                        }
+                        if power is not None
+                        else {}
+                    ),
+                    **(
+                        {
+                            "answers": (
+                                [label.value for label in optical_labels]
+                                if resolved is not None else None
+                            ),
+                            "budget_db": str(optical.budget_db),
+                            "minimum_margin_db": str(optical.minimum_margin_db),
+                            "fixed_loss_db": str(optical.fixed_loss_db),
+                            "fiber_loss_budget_db": str(optical.fiber_loss_budget_db),
+                            "attenuation_db_per_km": str(optical.attenuation_db_per_km),
+                            "limit_km": str(optical.max_length_km),
+                            "tool_call_id": call.call_id,
+                        }
+                        if optical is not None
+                        else {}
+                    ),
                     "tool_status": result.status,
                 },
                 question_id=question.question_id,
@@ -1365,8 +1478,8 @@ class AgentOrchestrator:
             state.current_phase = "DECISION_FUSION"
             fusion_scores: dict[AnswerLabel, float] | None = None
             fused_answers: list[AnswerLabel] | None = None
-            authoritative_mc_alignment = False
             is_multi_choice = question.question_type == QuestionType.MULTI_CHOICE
+            authoritative_mc_alignment = calculation_completed and is_multi_choice
             if self.decision_fusion is not None and state.main_candidate is not None:
                 try:
                     if is_multi_choice and hasattr(self.decision_fusion, "fuse_answer_set"):
@@ -1402,11 +1515,15 @@ class AgentOrchestrator:
                         candidate_labels=state.main_candidates or [state.main_candidate],
                         tool_history=state.tool_history,
                     )
-                    authoritative_mc_alignment = align_res.matched_tool in {
-                        "unit_converter",
-                        "calculate_subnet",
-                        "check_same_subnet",
-                    } and (align_res.applied or align_res.reason == "already_aligned")
+                    authoritative_mc_alignment = (
+                        align_res.matched_tool in {
+                            "unit_converter", "calculate_subnet", "check_same_subnet",
+                        }
+                        or (
+                            align_res.matched_tool == "safe_calculator"
+                            and align_res.verified_call_id is not None
+                        )
+                    ) and (align_res.applied or align_res.reason == "already_aligned")
                 else:
                     align_res = align_answer_with_tool_outputs(
                         question=question,
@@ -1448,11 +1565,19 @@ class AgentOrchestrator:
                             f"kết quả {align_res.matched_target} khớp phương án "
                             f"{align_res.aligned_label.value}.]"
                         )
+                        if align_res.reason == "authoritative_bus_utilization_alignment":
+                            # Do not retain a rejected partial share as the explanation.
+                            bus = build_bus_utilization_plan(question)
+                            if bus is not None:
+                                state.main_rationale = bus.rationale(align_res.aligned_label)
+                                note = ""
                     state.main_rationale = (
                         f"{state.main_rationale.strip()} {note}".strip()
                         if state.main_rationale
                         else note
                     )
+                if align_res.verified_rationale is not None:
+                    state.main_rationale = align_res.verified_rationale
                 if self.audit_logger is not None:
                     alignment_payload: dict[str, Any] = {
                         "applied": align_res.applied,
@@ -1471,6 +1596,12 @@ class AgentOrchestrator:
                         "corroborated_by_rationale": align_res.corroborated_by_rationale,
                         "reason": align_res.reason,
                     }
+                    if align_res.verified_rationale is not None:
+                        alignment_payload["rationale_verified"] = True
+                    if align_res.verified_call_id is not None:
+                        alignment_payload["verified_call_id"] = align_res.verified_call_id
+                    if align_res.source_call_id is not None:
+                        alignment_payload["source_call_id"] = align_res.source_call_id
                     if is_multi_choice:
                         alignment_payload.update(
                             original_labels=[lbl.value for lbl in align_res.original_labels],

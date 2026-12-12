@@ -18,6 +18,10 @@ from xml.sax.saxutils import quoteattr as xml_quoteattr
 
 from src.config.loader import BudgetConfig
 from src.contracts.models import Evidence, QuestionInput, QuestionType, ToolCall, ToolResult
+from src.orchestrator.bitfield_calculation import asks_bitfield_extraction
+from src.orchestrator.frame_fragmentation import asks_frame_fragmentation
+from src.orchestrator.optical_link_budget import build_optical_link_budget_plan
+from src.orchestrator.parallel_power_calculation import asks_parallel_power
 from src.retrieval.sanitizer import format_evidences_xml, sanitize_retrieved_text
 
 REQUIRED_PROMPT_SECTIONS: tuple[str, ...] = (
@@ -63,20 +67,67 @@ def build_main_system_prompt(
     *,
     max_steps: int = 4,
     max_tool_calls: int = 3,
+    question: QuestionInput | None = None,
 ) -> str:
     """Build the canonical 12-section Main Agent System Prompt synchronized with runtime config."""
     clean_tools = [name.strip() for name in active_tool_names if name and name.strip()]
     tools_listing = (
         ", ".join(f"`{name}`" for name in clean_tools) if clean_tools else "`submit_answer`"
     )
-    serial_timing_policy = (
+    transmission_policy = (
         "- UART/Modbus RTU: b = start + data + parity + stop (bit/ký tự). "
         "N ký tự theo đề, kể cả phần lẻ. `T_ms = N*b*1000/R` với R tính bằng bit/s. "
         "Nếu N đếm bit thì bỏ b. Chỉ đổi đơn vị một lần.\n"
+        "- Tải bus tuần hoàn U(%) = 100 × Σ(L_i/T_i) / R. "
+        "L_i (bit/khung), chu kỳ T_i (s), R (bit/s). "
+        "Nếu không khớp đáp án, kiểm lại công thức và đơn vị, không lặp lệnh.\n"
         if "safe_calculator" in clean_tools
         else ""
     )
-    crc_policy = (
+    fragmentation_policy = (
+        "- Phân mảnh: Xác định sức chứa dữ liệu P, chi phí mỗi khung H và số khung "
+        "N = ceil(D/P) với D là tổng dữ liệu. Nếu khung cuối không đệm, kiểm "
+        "D − (N−1)×P byte còn lại, rồi dùng `safe_calculator` tính D + N×H. "
+        "Nếu đề cho giới hạn toàn khung, xác định P trước khi tính.\n"
+        if "safe_calculator" in clean_tools
+        and question is not None
+        and asks_frame_fragmentation(question)
+        else ""
+    )
+    power_policy = (
+        "- Mắc song song: mỗi nhánh cùng điện áp. Tính tổng P = V²/R_eq hoặc cộng "
+        "công suất từng nhánh một lần. Đổi từ W sang đơn vị đề hỏi ở bước cuối.\n"
+        if "safe_calculator" in clean_tools
+        and question is not None
+        and asks_parallel_power(question)
+        else ""
+    )
+    optical_policy = (
+        "- Tuyến quang: Trừ dự phòng và suy hao cố định khỏi ngân sách dB. "
+        "Chuẩn hóa hệ số suy hao về dB/km, chiều dài về km. "
+        "Chọn mọi phương án có suy hao sợi trong ngân sách còn lại, "
+        "kể cả đúng ngưỡng.\n"
+        if "safe_calculator" in clean_tools
+        and question is not None
+        and build_optical_link_budget_plan(question) is not None
+        else ""
+    )
+    subnet_policy = (
+        "- **Chia mạng con /27, /28, /29**: Dùng `calculate_subnet`. Với câu chọn nhiều "
+        "đáp án, kiểm tra trực tiếp từng phương án thay vì gọi lại mạng cha.\n"
+        if "calculate_subnet" in clean_tools
+        else ""
+    )
+    bitfield_policy = (
+        "- **Tách trường bit liên tiếp**: Gọi `bitwise_calculator` với `EXTRACT_FIELD`, "
+        "`operand_a` là giá trị gốc (giữ tiền tố `0x`/`0b`, không đổi cơ số trước), "
+        "`bit_width`, `high_bit`, `low_bit` theo đề. Đọc `result_bin` và `result_dec`. "
+        "Với một bit, dùng `GET_BIT` và truyền chỉ số vào `operand_b`.\n"
+        if "bitwise_calculator" in clean_tools
+        and (question is None or asks_bitfield_extraction(question))
+        else ""
+    )
+    bitwise_policy = (
         "- **CRC đa thức**: Gọi `bitwise_calculator` ngay lượt đầu với "
         '`operation="CRC_POLYNOMIAL"`, `data_bits` gốc (không nối 0) và '
         "`generator_bits` hoặc `generator_polynomial`. "
@@ -139,16 +190,15 @@ def build_main_system_prompt(
         "Gọi `safe_calculator` ngay ở lượt đầu, đưa về cùng đơn vị trước khi cộng. "
         "Chốt đại lượng trước. Lũy thừa dùng `**`, cấm `^`. "
         "Không dùng `search_by_option` để tìm số liệu của bài tập.\n"
-        f"{serial_timing_policy}"
+        f"{transmission_policy}{fragmentation_policy}{power_policy}{optical_policy}"
         "- **Chuyển cơ số hoặc giải mã số bù hai**: Dùng `convert_number_base` với "
         "`from_base` theo đề. Với số có dấu, đặt `signed=true`, `bit_width` theo đề "
         "và đọc `dec_signed`.\n"
         '- **Đổi đơn vị**: Gọi `unit_converter` ngay ở lượt đầu, bỏ `search_by_option` và nhẩm. '
         'So mọi phương án trong một lượt qua `additional_to_units`. '
         '`prefix_standard="si_iec"`, `"binary_legacy"` chỉ khi đề cho 1 KB = 1024 B.\n'
-        f"{crc_policy}"
-        "- **Chia mạng con /27, /28, /29**: Dùng `calculate_subnet`. Với câu chọn nhiều "
-        "đáp án, kiểm tra trực tiếp từng phương án thay vì gọi lại mạng cha.\n"
+        f"{bitfield_policy}{bitwise_policy}"
+        f"{subnet_policy}"
         "- **Bằng chứng ban đầu đã đủ rõ & không cần tính toán**: Không gọi thêm công cụ truy "
         "xuất; tiến thẳng đến loại trừ từng phương án A/B/C/D và gọi `submit_answer`.\n"
         "- **Câu tra cứu phủ định hoặc có phương án gần giống nhau chưa phân biệt được**: Gọi "
@@ -321,6 +371,7 @@ def build_main_messages(
             active_tool_names,
             max_steps=cfg.max_steps,
             max_tool_calls=cfg.max_tool_calls,
+            question=question,
         )
         if structured_prompt
         else build_minimal_system_prompt(active_tool_names)

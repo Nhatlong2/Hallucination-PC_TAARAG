@@ -5,7 +5,7 @@ with **0 neural parameters** and exact schema parity with ``src/tools/schemas.py
 - ``crc16_modbus``: shared standard Modbus RTU CRC-16 (init ``0xFFFF``, poly ``0xA001``).
 - ``ConvertNumberBaseTool`` (``TL-010``): BIN/OCT/DEC/HEX & two's-complement conversion.
 - ``BitwiseCalculatorTool`` (``TL-011``): ``AND``, ``OR``, ``XOR``, ``NOT``, ``SHL``,
-  ``SHR``, ``GET_BIT``, parity, Modbus CRC/LRC and general polynomial CRC over GF(2).
+  ``SHR``, ``GET_BIT``, ``EXTRACT_FIELD``, parity and Modbus or polynomial checksums.
 - ``ModbusDecoderTool`` (``TL-012``): Modbus RTU (with CRC-16 check) & Modbus/TCP
   (MBAP header + PDU) frame decoder covering FC 01-06, 15, 16 & exceptions ``0x01``-``0x0B``.
 - ``UnitConverterTool`` (``TL-015``): ``Decimal``-based batch conversions across 9 physical
@@ -427,7 +427,9 @@ class BitwiseCalculatorTool(BaseTool):
     name = "bitwise_calculator"
     priority = "P0"
     description = (
-        "Phép toán bit và parity UART. Dùng hex_bytes cho CRC16_MODBUS (RTU, trả byte Lo-Hi) "
+        "Phép toán bit và parity UART. EXTRACT_FIELD dùng operand_a (0x hex hoặc 0b nhị phân), "
+        "bit_width, high_bit và low_bit để tách cả trường. GET_BIT dùng operand_b làm chỉ số. "
+        "Dùng hex_bytes cho CRC16_MODBUS (RTU, trả byte Lo-Hi) "
         "và LRC_MODBUS (ASCII). CRC_POLYNOMIAL dùng data_bits và generator_bits hoặc "
         "generator_polynomial, trả remainder_bits và codeword. "
         "Đổi số có dấu mã bù hai bằng convert_number_base."
@@ -501,6 +503,27 @@ class BitwiseCalculatorTool(BaseTool):
                 f"Operation {op!r} requires 'operand_a'.",
             )
         a_raw = _parse_int_literal(validated_input.operand_a, field_name="operand_a")
+        if op == "EXTRACT_FIELD":
+            high_bit = validated_input.high_bit
+            low_bit = validated_input.low_bit
+            if high_bit is None or low_bit is None:
+                raise ToolExecutionError(
+                    ToolErrorCode.ERR_INVALID_ARGS, "EXTRACT_FIELD requires high_bit and low_bit."
+                )
+            if not 0 <= a_raw <= mask:
+                raise ToolExecutionError(
+                    ToolErrorCode.ERR_INVALID_ARGS,
+                    f"EXTRACT_FIELD requires an unsigned {width}-bit operand_a.",
+                )
+            field_width = high_bit - low_bit + 1
+            result = (a_raw >> low_bit) & ((1 << field_width) - 1)
+            bits = f"{result:0{field_width}b}"
+            return BitwiseCalculatorOutput(
+                result_dec=result,
+                result_hex=f"0x{result:X}",
+                result_bin=bits,
+                details=f"0x{a_raw:0{hex_digits}X}[b{high_bit}:b{low_bit}] = {bits}₂ = {result}",
+            )
         a = a_raw & mask
 
         if op == "NOT":

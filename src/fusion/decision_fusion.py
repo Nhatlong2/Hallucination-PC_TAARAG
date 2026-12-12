@@ -42,6 +42,24 @@ from src.contracts.models import (
     canonicalize_answer_labels,
 )
 from src.fusion.calibration import has_negation_cue
+from src.orchestrator.bitfield_calculation import asks_bitfield_extraction, build_bitfield_plan
+from src.orchestrator.bus_utilization import (
+    asks_bus_utilization,
+    build_bus_utilization_plan,
+    strip_unit_conventions,
+)
+from src.orchestrator.frame_fragmentation import (
+    asks_frame_fragmentation,
+    build_frame_fragmentation_plan,
+)
+from src.orchestrator.optical_link_budget import (
+    asks_optical_link_budget,
+    build_optical_link_budget_plan,
+)
+from src.orchestrator.parallel_power_calculation import (
+    asks_parallel_power,
+    build_parallel_power_plan,
+)
 from src.orchestrator.serial_calculation import build_serial_time_plan
 from src.retrieval.reranker import CrossEncoderScorer
 from src.tools.base import ToolExecutionError
@@ -51,6 +69,12 @@ from src.tools.industrial import (
     gf2_polynomial_remainder,
     normalize_binary_string,
     resolve_crc_generator,
+)
+from src.tools.unit_verification import (
+    GroundedQuantity,
+    agrees_with_unit_value,
+    finite_decimal,
+    verify_unit_conversion,
 )
 
 logger = logging.getLogger(__name__)
@@ -63,7 +87,7 @@ DEFAULT_EVIDENCE_FLAT_EPSILON = 1e-4
 DEFAULT_EVIDENCE_SOFTMAX_TEMP = 0.25
 DEFAULT_NUMERIC_REL_TOL = 1e-3
 _NUMERIC_ALIGNMENT_MARGIN = 5
-_NUMERIC_ALIGNMENT_TOOLS = frozenset({"safe_calculator", "unit_converter", "electrical_calculator"})
+_NUMERIC_ALIGNMENT_TOOLS = frozenset({"safe_calculator", "electrical_calculator"})
 
 _NON_COMPUTATIONAL_TOOLS: frozenset[str] = frozenset(
     {
@@ -118,6 +142,20 @@ _UNIT_QUANTITY_RE = re.compile(
     rf"(?<![\w.,+−-])(?P<value>{_UNIT_SCALAR})\s*(?P<unit>{_UNIT_PATTERN})"
     r"(?![\w/]|\.\w)"
 )
+_DIRECT_UNIT_LEAD = re.compile(
+    r"(?<!không )(?<!đừng )(?<!thay )\b(?:quy đổi|chuyển đổi|(?<!quy )(?<!chuyển )đổi|"
+    r"convert|tương đương(?: với)?|"
+    r"equivalent to)\s+(?:(?:giá trị|đại lượng|the value|từ|from)\s+)?$",
+    re.I,
+)
+_DIRECT_UNIT_TARGET = re.compile(
+    rf"\s+(?i:sang|ra|to|into|thành)\s+(?P<unit>{_UNIT_PATTERN})(?![\w/]|\.\w)"
+)
+_DIRECT_UNIT_ASK = re.compile(
+    rf"\s+(?i:bằng bao nhiêu|bằng mấy|tương đương bao nhiêu)\s+"
+    rf"(?P<unit>{_UNIT_PATTERN})(?![\w/]|\.\w)"
+)
+_ROUND_CONVERSION_RE = re.compile(r"\b(?:làm tròn|round(?:ed)?)\b", re.I)
 _UNEQUAL_QUANTITY_RE = re.compile(
     r"\b(?:không\s+(?:bằng|tương\s+đương)|not\s+(?:equal|equivalent))\b|≠", re.IGNORECASE
 )
@@ -395,41 +433,20 @@ def _finite_number(value: Any) -> float | None:
         return None
 
 
-def _conversion_primary(data: Mapping[str, Any]) -> dict[str, float]:
-    unit, value = data.get("to_unit"), _finite_number(data.get("converted_value"))
-    if isinstance(unit, str) and unit in _UNIT_TABLE and value is not None:
-        return {unit: value}
-    return {}
+def _stated_quantity(match: re.Match[str]) -> GroundedQuantity | None:
+    try:
+        value = Decimal(_normalize_scalar_literal(match["value"], measured=True))
+    except DecimalException:
+        return None
+    if not math.isfinite(float(value)):
+        return None
+    return GroundedQuantity(value, match["unit"], "stated")
 
 
-def _unit_conversions(
-    data: Mapping[str, Any],
-    *,
-    from_unit: str | None = None,
-    include_primary: bool = False,
-) -> dict[str, float] | None:
-    """Read validated case-sensitive pairs. Conflicting primary and batch outputs are unusable."""
-    conversions: dict[str, float] = {}
-    raw_conversions = data.get("conversions")
-    if isinstance(raw_conversions, Mapping):
-        for unit, raw_value in raw_conversions.items():
-            value = _finite_number(raw_value)
-            if isinstance(unit, str) and unit in _UNIT_TABLE and value is not None:
-                conversions[unit] = value
-    if include_primary or not conversions:
-        for unit, value in _conversion_primary(data).items():
-            if unit in conversions and conversions[unit] != value:
-                return None
-            conversions[unit] = value
-    if from_unit is not None:
-        source = _UNIT_TABLE.get(from_unit.strip())
-        if source is None:
-            return {}
-        dimension = source[0]
-        conversions = {
-            unit: value for unit, value in conversions.items() if _UNIT_TABLE[unit][0] == dimension
-        }
-    return conversions
+def _display_quantity(value: Decimal, unit: str) -> str:
+    display = value.normalize()
+    text = format(display, "f") if -8 <= display.adjusted() <= 12 else str(display)
+    return f"{text.replace('.', ',')} {unit}"
 
 
 def _question_prefix_standard(question_text: str, units: set[str]) -> str | None:
@@ -847,6 +864,9 @@ def _extract_tool_targets_detailed(
             q_lower, call, data
         )
     elif name == "bitwise_calculator":
+        if call.arguments.get("operation") == "EXTRACT_FIELD":
+            # A field value is evidence only after binding its word and bit indices.
+            return [], [], None, False
         is_lrc = call.arguments.get("operation") == "LRC_MODBUS"
         if is_lrc and not _bitwise_input_grounded(call.arguments, question.question_text):
             return [], [], None, False
@@ -905,10 +925,6 @@ def _extract_tool_targets_detailed(
         formatted = data.get("formatted")
         if isinstance(formatted, str) and formatted.strip():
             strings.append(formatted.strip())
-    elif name == "unit_converter":
-        conv = data.get("converted_value")
-        if isinstance(conv, int | float) and not isinstance(conv, bool):
-            numbers.append(float(conv))
     elif name == "check_same_subnet":
         explicit_cue = True
         if isinstance(data.get("same_subnet"), bool):
@@ -988,13 +1004,39 @@ def compute_tool_consistency(
     if not tool_history or len(ordered_options) < 2:
         return None
 
-    # CRC bit strings are width-sensitive. Never fall back to numeric voting
-    # (including intermediate XORs) when the CRC cannot be verified.
-    crc = _crc_polynomial_alignment(question, tool_history)
-    if crc is not None:
-        if crc.aligned_label is None:
+    verified = (
+        _bitfield_alignment(question, tool_history)
+        or _crc_polynomial_alignment(question, tool_history)
+        or _parallel_power_alignment(question, tool_history)
+        or _frame_fragmentation_alignment(question, tool_history)
+        or _bus_utilization_alignment(question, tool_history)
+        or _direct_unit_alignment(question, tool_history, rel_tol=rel_tol)
+    )
+    if verified is not None:
+        if verified.aligned_label is None:
             return None
-        return {opt.label: float(opt.label == crc.aligned_label) for opt in ordered_options}
+        return {opt.label: float(opt.label == verified.aligned_label) for opt in ordered_options}
+
+    optical_request = asks_optical_link_budget(question)
+    if question.question_type == QuestionType.MULTI_CHOICE and (
+        optical_request or any(call.tool_name == "unit_converter" for call, _ in tool_history)
+    ):
+        multi = align_multi_choice_with_tool_outputs(
+            question=question, candidate_labels=(), tool_history=tool_history, rel_tol=rel_tol,
+        )
+        if multi.matched_tool == "unit_converter" or (
+            optical_request and multi.verified_call_id is not None
+        ):
+            count = len(multi.aligned_labels)
+            if count == len(ordered_options):
+                return None
+            return {
+                opt.label: round(float(opt.label in multi.aligned_labels) / count, 6)
+                for opt in ordered_options
+            }
+        if optical_request:
+            # Intermediate attenuation and a bare rounded limit cannot vote by magnitude.
+            return None
 
     hits: dict[AnswerLabel, float] = {opt.label: 0.0 for opt in ordered_options}
     option_numbers: dict[AnswerLabel, list[float]] = {
@@ -1006,25 +1048,8 @@ def compute_tool_consistency(
             res.status != "ok"
             or not isinstance(res.data, dict)
             or call.tool_name in _NON_COMPUTATIONAL_TOOLS
+            or call.tool_name == "unit_converter"
         ):
-            continue
-
-        if call.tool_name == "unit_converter":
-            source_unit = res.data.get("from_unit", call.arguments.get("from_unit"))
-            unit_values = _unit_conversions(
-                res.data,
-                from_unit=source_unit if isinstance(source_unit, str) else None,
-            )
-            if unit_values:
-                for opt in ordered_options:
-                    quantity = _parse_unit_option(opt.text)
-                    if quantity is None:
-                        continue
-                    value, unit = quantity
-                    if unit in unit_values and _numbers_match(
-                        unit_values[unit], value, rel_tol=rel_tol
-                    ):
-                        hits[opt.label] += 1.0
             continue
 
         str_targets, num_targets, bool_target = _extract_tool_targets(
@@ -1083,11 +1108,317 @@ class ToolOptionAlignmentResult:
     reason: str = "no_alignment_needed"
     original_labels: tuple[AnswerLabel, ...] = ()
     aligned_labels: tuple[AnswerLabel, ...] = ()
+    verified_rationale: str | None = None
+    source_call_id: str | None = None
+    verified_call_id: str | None = None
 
 
 def _has_option_negation_question_cue(question_text: str) -> bool:
     """Detect a request to choose a false or excluded option before tool alignment."""
     return bool(_OPTION_NEGATION_QUESTION_RE.search(question_text))
+
+
+def _parallel_power_alignment(
+    question: QuestionInput,
+    tool_history: Sequence[tuple[ToolCall, ToolResult]],
+    candidate: AnswerLabel | None = None,
+) -> ToolOptionAlignmentResult | None:
+    if question.question_type != QuestionType.SINGLE_CHOICE or not asks_parallel_power(question):
+        return None
+    unchanged = ToolOptionAlignmentResult(
+        False, candidate, candidate, reason="unverified_parallel_power",
+    )
+    plan = build_parallel_power_plan(question)
+    if plan is None or not plan.has_unique_match():
+        return unchanged
+
+    watts_sources: list[GroundedQuantity] = []
+    answer = unchanged
+    for call, result in tool_history:
+        source_call_id = call.call_id
+        if call.tool_name == "safe_calculator":
+            quantity = plan.verified_calculation(call, result, plan.output_unit)
+            if plan.output_unit != "W":
+                source = plan.verified_calculation(call, result, "W")
+                if source is not None:
+                    watts_sources.append(source)
+        elif call.tool_name == "unit_converter":
+            conversion = verify_unit_conversion(call, result, watts_sources, standard="si_iec")
+            if conversion is None or plan.output_unit not in conversion.values:
+                continue
+            source_call_id = conversion.source.call_id
+            quantity = GroundedQuantity(
+                conversion.values[plan.output_unit], plan.output_unit,
+                conversion.source.role, call.call_id,
+            )
+        else:
+            continue
+        if quantity is None or (resolved := plan.resolve(quantity)) is None:
+            continue
+        label, rationale = resolved
+        answer = ToolOptionAlignmentResult(
+            applied=candidate is not None and label != candidate,
+            original_label=candidate,
+            aligned_label=label,
+            matched_tool=call.tool_name,
+            matched_target=_display_quantity(quantity.value, quantity.unit),
+            reason=(
+                "parallel_power_already_aligned"
+                if label == candidate else "authoritative_parallel_power_alignment"
+            ),
+            verified_rationale=rationale,
+            source_call_id=source_call_id,
+            verified_call_id=call.call_id,
+        )
+    return answer
+
+
+def _direct_unit_alignment(
+    question: QuestionInput,
+    tool_history: Sequence[tuple[ToolCall, ToolResult]],
+    candidate: AnswerLabel | None = None,
+    *,
+    rel_tol: float = DEFAULT_NUMERIC_REL_TOL,
+) -> ToolOptionAlignmentResult | None:
+    if question.question_type != QuestionType.SINGLE_CHOICE or not any(
+        call.tool_name == "unit_converter" for call, _ in tool_history
+    ):
+        return None
+    stem = _PREFIX_EQUATION_RE.sub(" ", question.question_text)
+    requests: set[tuple[GroundedQuantity, str]] = set()
+    for match in _UNIT_QUANTITY_RE.finditer(stem):
+        tail = stem[match.end():]
+        target = _DIRECT_UNIT_ASK.match(tail)
+        if target is None and _DIRECT_UNIT_LEAD.search(stem[:match.start()]):
+            target = _DIRECT_UNIT_TARGET.match(tail)
+        if target is not None and (source := _stated_quantity(match)) is not None:
+            requests.add((source, target["unit"]))
+
+    if not requests:
+        return None
+    unchanged = ToolOptionAlignmentResult(
+        False, candidate, candidate, reason="unverified_unit_conversion",
+    )
+    if (
+        len(requests) != 1
+        or _has_option_negation_question_cue(stem)
+        or _UNEQUAL_QUANTITY_RE.search(stem)
+        or _NON_EQUIVALENCE_RE.search(stem)
+    ):
+        return unchanged
+    source, target_unit = requests.pop()
+    options = {
+        option.label: _parse_unit_option(option.text.strip().removesuffix("."))
+        for option in question.options
+    }
+    if any(option is None for option in options.values()):
+        return unchanged
+    standard = _question_prefix_standard(question.question_text, {source.unit, target_unit})
+    if standard is None:
+        return replace(unchanged, reason="ambiguous_prefix_convention")
+    target_options = {
+        label: option[0] for label, option in options.items()
+        if option is not None and option[1] == target_unit
+    }
+    option_texts = {option.label: option.text for option in question.options}
+    for call, result in reversed(tool_history):
+        conversion = verify_unit_conversion(call, result, (source,), standard=standard)
+        if conversion is None or (target := conversion.values.get(target_unit)) is None:
+            continue
+        target_text = _display_quantity(target, target_unit)
+        labels = [
+            label for label, value in target_options.items()
+            if agrees_with_unit_value(target, value)
+        ]
+        rounded_note = ""
+        if len(labels) == 1:
+            label = labels[0]
+        elif not labels and _ROUND_CONVERSION_RE.search(stem):
+            approximate = {
+                label: [(target_text, float(target))] for label, value in target_options.items()
+                if _numbers_match(float(target), value, rel_tol=rel_tol)
+            }
+            best = _resolve_best_numeric_match(option_texts, approximate, target_unit=target_unit)
+            if best is None:
+                return unchanged
+            label = best[0]
+            rounded_note = f" Làm tròn được {option_texts[label].strip().removesuffix('.')}."
+        else:
+            return unchanged
+        equality = f"{_display_quantity(source.value, source.unit)} = {target_text}"
+        return ToolOptionAlignmentResult(
+            applied=candidate is not None and label != candidate,
+            original_label=candidate,
+            aligned_label=label,
+            matched_tool=call.tool_name,
+            matched_target=target_text,
+            reason=(
+                "unit_conversion_already_aligned"
+                if label == candidate else "authoritative_unit_conversion_alignment"
+            ),
+            verified_rationale=f"{equality}.{rounded_note} Chọn {label.value}.",
+            verified_call_id=call.call_id,
+        )
+    return unchanged
+
+
+def _bitfield_alignment(
+    question: QuestionInput,
+    tool_history: Sequence[tuple[ToolCall, ToolResult]],
+    candidate: AnswerLabel | None = None,
+) -> ToolOptionAlignmentResult | None:
+    """Only the complete, verified field can contribute a tool vote."""
+    if question.question_type != QuestionType.SINGLE_CHOICE or not asks_bitfield_extraction(
+        question
+    ):
+        return None
+    unchanged = ToolOptionAlignmentResult(
+        False, candidate, candidate, reason="unverified_bitfield_extraction"
+    )
+    if _has_option_negation_question_cue(question.question_text):
+        return unchanged
+    plan = build_bitfield_plan(question)
+    if plan is None or not plan.has_unique_match():
+        return unchanged
+    for call, result in reversed(tool_history):
+        if (
+            call.tool_name != "bitwise_calculator"
+            or call.tool_id not in {"TL-011", "ALLOWLISTED"}
+            or result.tool_name != call.tool_name
+            or result.call_id != call.call_id
+            or result.status != "ok"
+            or result.truncated
+            or not isinstance(result.data, dict)
+            or not plan.matches_arguments(call.arguments)
+        ):
+            continue
+        verified = plan.resolve(result.data)
+        if verified is None:
+            continue
+        label, rationale = verified
+        return ToolOptionAlignmentResult(
+            applied=candidate is not None and candidate != label,
+            original_label=candidate,
+            aligned_label=label,
+            matched_tool=call.tool_name,
+            matched_target=str(plan.expected_value),
+            reason=(
+                "bitfield_already_aligned"
+                if candidate == label
+                else "authoritative_bitfield_alignment"
+            ),
+            verified_rationale=rationale,
+        )
+    return unchanged
+
+
+def _frame_fragmentation_alignment(
+    question: QuestionInput,
+    tool_history: Sequence[tuple[ToolCall, ToolResult]],
+    candidate: AnswerLabel | None = None,
+) -> ToolOptionAlignmentResult | None:
+    """Use only full wire-byte totals that honor the frame and padding rules."""
+    if question.question_type != QuestionType.SINGLE_CHOICE or not asks_frame_fragmentation(
+        question
+    ):
+        return None
+    unchanged = ToolOptionAlignmentResult(
+        False, candidate, candidate, reason="unverified_frame_fragmentation"
+    )
+    if _has_option_negation_question_cue(question.question_text):
+        return unchanged
+    plan = build_frame_fragmentation_plan(question)
+    if plan is None or not plan.has_unique_match():
+        return unchanged
+    for call, result in reversed(tool_history):
+        expression = call.arguments.get("expression")
+        if (
+            call.tool_name != "safe_calculator"
+            or call.tool_id not in {"TL-019", "ALLOWLISTED"}
+            or result.tool_name != call.tool_name
+            or result.call_id != call.call_id
+            or result.status != "ok"
+            or result.truncated
+            or not isinstance(result.data, dict)
+            or not isinstance(expression, str)
+        ):
+            continue
+        verified = plan.resolve_observation(expression, result.data)
+        if verified is None:
+            continue
+        label, rationale = verified
+        return ToolOptionAlignmentResult(
+            applied=candidate is not None and candidate != label,
+            original_label=candidate,
+            aligned_label=label,
+            matched_tool=call.tool_name,
+            matched_target=f"{plan.total_bytes} byte",
+            reason=(
+                "frame_fragmentation_already_aligned"
+                if candidate == label
+                else "authoritative_frame_fragmentation_alignment"
+            ),
+            verified_rationale=rationale,
+        )
+    return unchanged
+
+
+def _bus_utilization_alignment(
+    question: QuestionInput,
+    tool_history: Sequence[tuple[ToolCall, ToolResult]],
+    candidate: AnswerLabel | None = None,
+) -> ToolOptionAlignmentResult | None:
+    """Accept a fraction or a percentage only if it verifies the entire link load."""
+    if (
+        question.question_type != QuestionType.SINGLE_CHOICE
+        or not any("%" in opt.text for opt in question.options)
+        or not any(call.tool_name == "safe_calculator" for call, _ in tool_history)
+        or not asks_bus_utilization(question.question_text)
+    ):
+        return None
+
+    unchanged = ToolOptionAlignmentResult(
+        False, candidate, candidate, reason="unverified_bus_utilization"
+    )
+    plan = build_bus_utilization_plan(question)
+    if plan is None or (label := plan.matching_label()) is None:
+        return unchanged
+    for call, res in reversed(tool_history):
+        expression = call.arguments.get("expression")
+        if (
+            call.tool_name != "safe_calculator"
+            or res.tool_name != call.tool_name
+            or res.call_id != call.call_id
+            or res.status != "ok"
+            or res.truncated
+            or not isinstance(res.data, dict)
+            or not isinstance(expression, str)
+            or res.data.get("expression_parsed", expression.strip()) != expression.strip()
+        ):
+            continue
+        value = _finite_number(res.data.get("result"))
+        if value is None or not (
+            plan.confirms(value) or (value <= 1 and plan.confirms(value, ratio=True))
+        ):
+            continue
+        # A normalized plan may use different literals (e.g. µs converted to ms).
+        if expression.strip() != plan.expression and not _safe_calculator_input_grounded(
+            expression, question.question_text
+        ):
+            continue
+        return ToolOptionAlignmentResult(
+            applied=candidate is not None and candidate != label,
+            original_label=candidate,
+            aligned_label=label,
+            matched_tool=call.tool_name,
+            matched_target=next(opt.text for opt in question.options if opt.label == label),
+            reason=(
+                "already_aligned"
+                if candidate == label
+                else "authoritative_bus_utilization_alignment"
+            ),
+        )
+    return unchanged
 
 
 # Bind inputs to their roles in the stem. A substring in the other operand,
@@ -1249,21 +1580,6 @@ def _crc_polynomial_alignment(
             else "authoritative_crc_polynomial_alignment"
         ),
     )
-
-
-def _grounded_unit_source(
-    call: ToolCall, stated_quantities: Sequence[tuple[float, str]], *, rel_tol: float
-) -> tuple[float, str] | None:
-    value, raw_unit = _finite_number(call.arguments.get("value")), call.arguments.get("from_unit")
-    if value is None or not isinstance(raw_unit, str):
-        return None
-    unit = raw_unit.strip()
-    if any(
-        unit == stated_unit and _numbers_match(stated, value, rel_tol=rel_tol)
-        for stated, stated_unit in stated_quantities
-    ):
-        return value, unit
-    return None
 
 
 _CIDR_LITERAL_RE = re.compile(r"\b(\d{1,3}(?:\.\d{1,3}){3}/\d{1,2})\b")
@@ -1605,6 +1921,32 @@ def _align_multi_choice_subnets(
     )
 
 
+def _align_optical_link_budget(
+    question: QuestionInput,
+    unchanged: ToolOptionAlignmentResult,
+    tool_history: Sequence[tuple[ToolCall, ToolResult]],
+) -> ToolOptionAlignmentResult:
+    plan = build_optical_link_budget_plan(question)
+    if plan is None or (proof := plan.verify_limit(tool_history)) is None:
+        return replace(unchanged, reason="unverified_optical_link_budget")
+    labels = plan.eligible_labels
+    if not labels:
+        return replace(unchanged, reason="no_feasible_optical_length")
+    applied = labels != unchanged.original_labels
+    return replace(
+        unchanged,
+        applied=applied,
+        aligned_label=labels[0],
+        aligned_labels=labels,
+        matched_tool="safe_calculator",
+        matched_target=f"giới hạn {plan.displayed_limit}",
+        reason="authoritative_mc_optical_link_budget_alignment" if applied else "already_aligned",
+        verified_rationale=plan.rationale(labels),
+        source_call_id=proof.source_call_id,
+        verified_call_id=proof.verified_call_id,
+    )
+
+
 def align_multi_choice_with_tool_outputs(
     *,
     question: QuestionInput,
@@ -1612,7 +1954,7 @@ def align_multi_choice_with_tool_outputs(
     tool_history: Sequence[tuple[ToolCall, ToolResult]],
     rel_tol: float = DEFAULT_NUMERIC_REL_TOL,
 ) -> ToolOptionAlignmentResult:
-    """Align positive multi-choice conversion and subnet answers with full tool coverage."""
+    """Align positive multi-choice solutions after verifying every option."""
     orig = tuple(canonicalize_answer_labels(candidate_labels))
     unchanged = ToolOptionAlignmentResult(
         applied=False,
@@ -1626,6 +1968,8 @@ def align_multi_choice_with_tool_outputs(
     stem = question.question_text
     if _has_option_negation_question_cue(stem) or _UNEQUAL_QUANTITY_RE.search(stem):
         return replace(unchanged, reason="negation_question_guarded")
+    if asks_optical_link_budget(question):
+        return _align_optical_link_budget(question, unchanged, tool_history)
     if _NON_EQUIVALENCE_RE.search(stem):
         return replace(unchanged, reason="non_equivalence_question")
     if not tool_history:
@@ -1639,7 +1983,7 @@ def align_multi_choice_with_tool_outputs(
         return subnet_statements
 
     conversions = [
-        (call, result.data)
+        (call, result)
         for call, result in tool_history
         if call.tool_name == "unit_converter"
         and result.status == "ok"
@@ -1666,34 +2010,31 @@ def align_multi_choice_with_tool_outputs(
     if len({_UNIT_TABLE[unit][0] for unit in option_units}) != 1:
         return replace(unchanged, reason="incomplete_option_coverage")
     quantities = [
-        _unit_quantity(match)
+        quantity
         for match in _UNIT_QUANTITY_RE.finditer(_PREFIX_EQUATION_RE.sub(" ", stem))
+        if (quantity := _stated_quantity(match)) is not None
     ]
 
     unit_maps: dict[tuple[float, str, str], dict[str, float]] = {}
     ambiguous = False
-    for call, data in conversions:
-        source = _grounded_unit_source(call, quantities, rel_tol=rel_tol)
-        if source is None:
+    for call, result in conversions:
+        raw_unit = call.arguments.get("from_unit")
+        if not isinstance(raw_unit, str):
             continue
-        value, from_unit = source
-        if data.get("from_unit", from_unit) != from_unit:
+        from_unit = raw_unit.strip()
+        value = finite_decimal(call.arguments.get("value"))
+        if not any(source.unit == from_unit and source.value == value for source in quantities):
             continue
         standard = _question_prefix_standard(stem, option_units | {from_unit})
         if standard is None:
             ambiguous = True
             continue
-        if (
-            call.arguments.get("prefix_standard", "si_iec") != standard
-            or data.get("prefix_standard", standard) != standard
-        ):
+        verified = verify_unit_conversion(call, result, quantities, standard=standard)
+        if verified is None:
             continue
 
-        targets = _unit_conversions(data, from_unit=from_unit, include_primary=True)
-        if targets is None:
-            return replace(unchanged, reason="conflicting_unit_conversions")
-        if not targets:
-            continue
+        value = float(verified.source.value)
+        targets = {unit: float(target) for unit, target in verified.values.items()}
         unit_map = unit_maps.setdefault((value, from_unit, standard), {from_unit: value})
         if any(
             unit in unit_map and unit_map[unit] != target for unit, target in targets.items()
@@ -1765,7 +2106,7 @@ _RATIONALE_BINARY_STEP_RE = re.compile(
 _UNIT_CONVERSION_CONTEXT = {
     2: r"\b(?:bù hai|nhị phân|binary|two.s complement)\b",
     8: r"\b(?:bits?|bytes?|octets?)\b",
-    100: r"%|\b(?:phần trăm|percent|tỷ lệ|độ sẵn sàng|availability|efficiency)\b",
+    100: r"%|\b(?:phần trăm|percent|t[ỉỷ] lệ|độ sẵn sàng|availability|efficiency)\b",
     1000: r"\b(?:ms|µs|μs|ns|kbits?|kbs?|mbits?|kilos?|khz|mhz|ghz|kg|mm|km)\b",
     1024: r"\b(?:[kmgt]i?b|bytes?|octets?)\b",
     256: r"\b8\s*-?\s*bits?\b",
@@ -1883,6 +2224,10 @@ def _safe_calculator_input_grounded(
         and not isinstance(node.value, bool)
     }
     question_text = _ROUNDING_DIGITS_RE.sub(" ", question_text.replace("−", "-"))
+    bus_load = asks_bus_utilization(question_text)
+    if bus_load:
+        # A verified SI definition is not a further operand of the link-load sum.
+        question_text = strip_unit_conventions(question_text)
     # Grouped literals are extractable in any answer. Grant new calculator override
     # authority only for explicit operations or operands with a rate/time context.
     if not requested_ops and re.search(_GROUPED_INTEGER, question_text) and not any(
@@ -1901,6 +2246,8 @@ def _safe_calculator_input_grounded(
         for factor, cue in _UNIT_CONVERSION_CONTEXT.items()
         if re.search(cue, question_text, flags=re.IGNORECASE)
     }
+    if bus_load:
+        allowed_factors.add(100)
     encoded_widths = {
         int(width)
         for width in _BITWISE_WIDTH_RE.findall(question_text)
@@ -2193,9 +2540,16 @@ def align_answer_with_tool_outputs(
             reason="insufficient_options",
         )
 
-    crc = _crc_polynomial_alignment(question, tool_history, candidate_label)
-    if crc is not None:
-        return crc
+    verified = (
+        _bitfield_alignment(question, tool_history, candidate_label)
+        or _crc_polynomial_alignment(question, tool_history, candidate_label)
+        or _parallel_power_alignment(question, tool_history, candidate_label)
+        or _frame_fragmentation_alignment(question, tool_history, candidate_label)
+        or _bus_utilization_alignment(question, tool_history, candidate_label)
+        or _direct_unit_alignment(question, tool_history, candidate_label, rel_tol=rel_tol)
+    )
+    if verified is not None:
+        return verified
 
     option_numbers: dict[AnswerLabel, list[float]] = {
         opt.label: _extract_scalar_numbers(opt.text) for opt in ordered_options
@@ -2212,23 +2566,14 @@ def align_answer_with_tool_outputs(
             res.status != "ok"
             or not isinstance(res.data, dict)
             or call.tool_name in _NON_COMPUTATIONAL_TOOLS
+            or call.tool_name == "unit_converter"
         ):
             continue
 
         str_targets, num_targets, bool_target, explicit_cue = _extract_tool_targets_detailed(
             question, call, res.data
         )
-        unit_values: dict[str, float] | None = None
-        if call.tool_name == "unit_converter":
-            source_unit = res.data.get("from_unit", call.arguments.get("from_unit"))
-            unit_values = _unit_conversions(
-                res.data,
-                from_unit=source_unit if isinstance(source_unit, str) else None,
-                include_primary=True,
-            )
-            if not unit_values:
-                continue
-        if not str_targets and not num_targets and bool_target is None and unit_values is None:
+        if not str_targets and not num_targets and bool_target is None:
             continue
 
         matched_map: dict[AnswerLabel, list[tuple[str, float | None]]] = {}
@@ -2242,17 +2587,7 @@ def align_answer_with_tool_outputs(
                 if call.tool_name == "convert_number_base" and _option_has_physical_unit(opt.text)
                 else option_numbers[opt.label]
             )
-            option_targets = num_targets
-            if unit_values is not None:
-                quantity = _parse_unit_option(opt.text)
-                if quantity is not None:
-                    value, unit = quantity
-                    opt_nums = (value,)
-                    option_targets = [unit_values[unit]] if unit in unit_values else []
-                elif re.fullmatch(_UNIT_SCALAR, opt.text.strip()) is None:
-                    # Preserve legacy unitless scalars while rejecting unsupported unit text.
-                    opt_nums = ()
-            for target_num in option_targets:
+            for target_num in num_targets:
                 if any(
                     _numbers_match(target_num, cand_num, rel_tol=rel_tol)
                     for cand_num in opt_nums
@@ -2289,7 +2624,7 @@ def align_answer_with_tool_outputs(
             aligned_label, targets = next(iter(matched_map.items()))
             target_disp, target_num_val = targets[0]
         elif len(matched_map) > 1 and call.tool_name in _NUMERIC_ALIGNMENT_TOOLS:
-            target_unit = None if unit_values else res.data.get("to_unit") or res.data.get("unit")
+            target_unit = res.data.get("to_unit") or res.data.get("unit")
             best_match = _resolve_best_numeric_match(
                 option_texts,
                 matched_map,

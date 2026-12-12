@@ -352,6 +352,7 @@ class BitwiseCalculatorInput(BaseModel):
         "SHL",
         "SHR",
         "GET_BIT",
+        "EXTRACT_FIELD",
         "PARITY_EVEN",
         "PARITY_ODD",
         "CRC16_MODBUS",
@@ -361,6 +362,18 @@ class BitwiseCalculatorInput(BaseModel):
     operand_a: str | None = None
     operand_b: str | None = None
     bit_width: Literal[8, 16, 32] = 16
+    high_bit: int | None = Field(
+        default=None,
+        strict=True,
+        exclude_if=_is_none,
+        description="Bit cao của trường EXTRACT_FIELD, tính cả hai đầu với b0 là LSB.",
+    )
+    low_bit: int | None = Field(
+        default=None,
+        strict=True,
+        exclude_if=_is_none,
+        description="Bit thấp của trường liên tiếp cho EXTRACT_FIELD, b0 là LSB.",
+    )
     hex_bytes: str | None = Field(
         default=None,
         description="Byte hex đầu vào cho CRC16_MODBUS hoặc LRC_MODBUS, ví dụ '01 03 00 00 00 02'.",
@@ -368,6 +381,29 @@ class BitwiseCalculatorInput(BaseModel):
     data_bits: str | None = Field(default=None, exclude_if=_is_none)
     generator_bits: str | None = Field(default=None, exclude_if=_is_none)
     generator_polynomial: str | None = Field(default=None, exclude_if=_is_none)
+
+    @model_validator(mode="after")
+    def validate_bit_selection(self) -> BitwiseCalculatorInput:
+        if self.operation == "GET_BIT" and (self.operand_b is None or not self.operand_b.strip()):
+            raise ValueError("GET_BIT requires operand_b as the bit index.")
+        if self.operation != "EXTRACT_FIELD":
+            if self.high_bit is not None or self.low_bit is not None:
+                raise ValueError("high_bit and low_bit are only used by EXTRACT_FIELD.")
+            return self
+
+        if self.operand_a is None or not self.operand_a.strip():
+            raise ValueError("EXTRACT_FIELD requires the original register value in operand_a.")
+        if self.low_bit is None or self.high_bit is None:
+            raise ValueError("EXTRACT_FIELD requires both high_bit and low_bit.")
+        if not 0 <= self.low_bit <= self.high_bit < self.bit_width:
+            raise ValueError("EXTRACT_FIELD requires 0 <= low_bit <= high_bit < bit_width.")
+        unrelated = (
+            self.operand_b, self.hex_bytes, self.data_bits,
+            self.generator_bits, self.generator_polynomial,
+        )
+        if any(field is not None for field in unrelated):
+            raise ValueError("EXTRACT_FIELD takes operand_a, bit_width, high_bit and low_bit.")
+        return self
 
 
 class BitwiseCalculatorOutput(BaseModel):
