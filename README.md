@@ -4,40 +4,42 @@
 
 Bản [v1.0.0-btc](https://github.com/Nhatlong2/Hallucination-PC_TAARAG/releases/tag/v1.0.0-btc) chạy FT-V2 BF16 trên một GPU NVIDIA L40S hoặc tương đương. BTC đặt đề tại `competition_io/questions.jsonl` và nhận kết quả tại `competition_io/answers.jsonl`.
 
+Cài đặt và chấm bài **trên cùng một máy BTC**. Khi phòng lab còn Internet, hoàn tất các bước 1–4 và chạy thử một câu. Sau khi phòng lab ngắt mạng, dùng ngay các dịch vụ đang chạy để chấm bài.
+
 > **Chỉ cần ghép trọng số một lần cho mỗi bản cài đặt.** Sau khi [bước 3](#restore) báo đủ 4 dòng `PASS`, các tệp đã ghép nằm trong `frozen_models/` trên máy BTC. Khởi động lại máy, khởi động lại Docker hoặc chạy `docker compose down` đều giữ các tệp này.
 
 | Tình trạng máy BTC | Thao tác cần làm |
 | --- | --- |
-| Máy mới hoặc bản cài đặt mới | [Cài đặt lần đầu](#first-install) theo các bước 1–4 |
+| Máy mới, phòng lab còn Internet | [Cài đặt lần đầu](#first-install) theo các bước 1–4 |
+| Đã chạy thử thành công, phòng lab vừa ngắt mạng | [Kiểm tra dịch vụ và bắt đầu chấm](#offline) |
 | Đã cài, vừa bật lại máy hoặc dừng dịch vụ | [Khởi động những lần tiếp theo](#restart) |
 | Cả hai dịch vụ đã `healthy`, có đề mới | [Chấm theo lô](#batch) ngay |
 
 <a id="first-install"></a>
-## Cài đặt lần đầu
+## Cài đặt lần đầu khi máy BTC còn Internet
 
-[1. Tải bản nộp và chuẩn bị Docker](#prepare) → [2. Chuyển máy nếu cần](#transfer) → [3. Kiểm tra GPU và ghép trọng số](#restore) → [4. Cấu hình và chạy thử](#start).
+[1. Tải mã nguồn và trọng số](#prepare) → [2. Chuẩn bị Docker](#images) → [3. Kiểm tra GPU và ghép trọng số](#restore) → [4. Cấu hình và chạy thử](#start).
 
 ### Yêu cầu máy chấm
 
 - Linux x86-64, Bash, Docker Engine và Docker Compose hỗ trợ `up --wait`. Tài khoản vận hành cần chạy được Docker. [Cài Docker Engine trên Ubuntu](https://docs.docker.com/engine/install/ubuntu/)
 - Một GPU NVIDIA hỗ trợ BF16, VRAM từ 40 GB và RAM hệ thống từ 32 GB theo [cấu hình TIER_HIGH](configs/hw_profiles/tier_high.yaml). L40S có 48 GB VRAM. [Thông số L40S](https://www.nvidia.com/en-us/data-center/l40s/)
 - NVIDIA Container Toolkit và driver hỗ trợ CUDA 13.x. NVIDIA quy định nhánh driver từ 580 cho tương thích phiên bản phụ CUDA 13.x. Bước 3 kiểm tra trực tiếp cả hai image trên GPU. [Tương thích CUDA](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html) · [Cài NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
-- Dự trù 120 GB SSD trống nếu lưu cả image và gói chuyển máy. Riêng 11 phần tải về và 4 tệp ghép cần tổng cộng 30,17 GB. Dùng thư mục cục bộ hỗ trợ hard link, ví dụ trên ext4 hoặc XFS.
-- Máy chuẩn bị cần Git và curl. Cả hai máy cần `sha256sum` và `tar`. Cài sẵn gói `acl` trên máy chấm nếu tài khoản vận hành có UID khác UID 1000 của ứng dụng. Python 3.11 và các thư viện suy luận nằm trong image ứng dụng.
+- Dự trù 120 GB SSD trống cho trọng số, image Docker và bộ nhớ đệm khi build. Riêng 11 phần tải về và 4 tệp ghép cần tổng cộng 30,17 GB. Dùng thư mục cục bộ hỗ trợ hard link, ví dụ trên ext4 hoặc XFS.
+- Cài Git, `curl`, `sha256sum` và `realpath`. Cài thêm gói `acl` nếu tài khoản vận hành có UID khác UID 1000 của ứng dụng. Python 3.11 và các thư viện suy luận nằm trong image ứng dụng.
 
-Nếu Docker vừa được cài đặt, quản trị viên cần cấu hình NVIDIA Container Toolkit trước khi cách ly mạng. Sau khi cài Toolkit, chạy `sudo nvidia-ctk runtime configure --runtime=docker` rồi `sudo systemctl restart docker` khi có thể khởi động lại dịch vụ Docker. [Cấu hình Docker với NVIDIA](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html#configuring-docker)
+Nếu vừa cài Docker và NVIDIA Container Toolkit, chạy `sudo nvidia-ctk runtime configure --runtime=docker` rồi `sudo systemctl restart docker` khi có thể khởi động lại dịch vụ Docker. [Cấu hình Docker với NVIDIA](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html#configuring-docker)
 
 <a id="prepare"></a>
-### 1. Chuẩn bị trên máy có Internet
+### 1. Tải mã nguồn và trọng số
 
-#### Lấy mã nguồn và trọng số
-
-Chạy trong một thư mục trống. Lệnh clone lấy mã nguồn tại tag khớp với Release. Thư mục `release-assets/` nằm **cạnh** thư mục repo để tránh đưa 15 GB vào quá trình build.
+Mở Bash trên máy BTC trong một thư mục trống. Lệnh clone lấy mã nguồn tại tag của Release. Tag này chưa có README nên lệnh `curl` lưu hướng dẫn từ nhánh `main` để tra cứu ngoại tuyến. Thư mục `release-assets/` nằm **cạnh** thư mục repo để tránh đưa 15 GB vào quá trình build.
 
 ```bash
 git clone --depth 1 --branch v1.0.0-btc \
   https://github.com/Nhatlong2/Hallucination-PC_TAARAG.git
 cd Hallucination-PC_TAARAG
+curl -fSL --retry 4 -o README.md https://raw.githubusercontent.com/Nhatlong2/Hallucination-PC_TAARAG/main/README.md
 mkdir -p ../release-assets
 ```
 
@@ -61,7 +63,8 @@ Khối lệnh sau tải công khai 12 tệp, kiểm tra SHA-256 của danh sách
 
 Chỉ tiếp tục khi `SHA256SUMS` và cả **11 phần** đều báo `OK`. Nếu tải thủ công, đặt 12 tệp trong cùng thư mục `../release-assets/` và giữ nguyên tên.
 
-#### Chuẩn bị hai image Linux AMD64
+<a id="images"></a>
+### 2. Chuẩn bị Docker trên máy BTC
 
 Compose dùng hai image cục bộ. Build ứng dụng từ [Dockerfile](Dockerfile) và gắn tên mà Compose sử dụng cho image vLLM. [Hướng dẫn Docker của vLLM](https://docs.vllm.ai/en/stable/deployment/docker/)
 
@@ -71,28 +74,12 @@ docker pull --platform linux/amd64 vllm/vllm-openai:v0.34.0
 docker tag vllm/vllm-openai:v0.34.0 pc-taarag/vllm-offline:1.0.0
 ```
 
-Nếu chuẩn bị trực tiếp trên máy BTC, có thể ngắt Internet tại đây và chuyển đến [bước 3](#restore).
-
-<a id="transfer"></a>
-### 2. Chuyển sang máy BTC cách ly mạng
-
-Từ thư mục repo trên máy chuẩn bị, đóng gói đúng phiên bản đã tải và hai image. Các lệnh trong ngoặc chạy ở thư mục cha.
+**Chỉ khi cần [demo trình duyệt](#demo)**, tải thêm image llama-server ngay tại bước này, trước khi phòng lab ngắt mạng. Nếu chỉ chấm theo lô hoặc qua API, chuyển đến [bước 3](#restore).
 
 ```bash
-git archive --format=tar --prefix=Hallucination-PC_TAARAG/ \
-  --output=../pc-taarag-source.tar v1.0.0-btc
-docker image save -o ../pc-taarag-images.tar \
-  pc-taarag/app-offline:1.0.0 pc-taarag/vllm-offline:1.0.0
-(cd .. && sha256sum pc-taarag-source.tar pc-taarag-images.tar > transfer.sha256)
-```
-
-Chép `pc-taarag-source.tar`, `pc-taarag-images.tar`, `transfer.sha256` và cả thư mục `release-assets/` vào cùng một thư mục trống trên máy BTC. Lưu một bản README để tra cứu ngoại tuyến. Tại thư mục vừa chép, chạy lần lượt và dừng nếu có lỗi.
-
-```bash
-sha256sum -c transfer.sha256
-tar -xf pc-taarag-source.tar
-docker image load -i pc-taarag-images.tar
-cd Hallucination-PC_TAARAG
+llama=ghcr.io/ggml-org/llama.cpp@sha256:ee14771752d4bbddfef9acd9511660c974cd4e8f53fe2930d751dd541bbc2c99
+docker pull --platform linux/amd64 "$llama"
+docker tag "$llama" pc-taarag/llama-offline:1.0.0-rc3
 ```
 
 <a id="restore"></a>
@@ -172,7 +159,7 @@ Cả `local-llm-server` và `pc-taarag-app` cần đạt `healthy`. [Quy trình 
 
 [Cấu hình thi đấu](configs/competition_ft_v2.yaml) dùng `adaptive_fast_path_off` với `fast_path=auto`, ngưỡng `0.45`, `mc_binary_decomposition=off` và `verifier=false`. Mọi câu chạy truy xuất Step 0. Giới hạn mỗi câu là 60 giây với tối đa 4 bước và 3 lượt gọi công cụ.
 
-#### Chạy thử trước khi chấm
+#### Chạy thử trước khi phòng lab ngắt mạng
 
 ```bash
 cat > competition_io/smoke.json <<'JSON'
@@ -186,7 +173,17 @@ btc exec -T pc-taarag-app python /app/scripts/run_batch.py \
 
 Mở `competition_io/smoke-result.json`. Câu mẫu có đáp án `B`. Kiểm tra `final_answer.mandatory_retrieval_executed` là `true`, `final_answer.fallback_used` là `false` và `final_answer.metrics.completion_tokens` lớn hơn 0. Nếu một điều kiện sai, xem `logs/audit_smoke.jsonl` và log hai dịch vụ trước khi tiếp tục.
 
-Khi chạy thử thành công, chuyển thẳng đến [chấm theo lô](#batch).
+**Trước khi ngắt mạng**, xác nhận câu mẫu đạt các điều kiện trên và hai dịch vụ đều báo `healthy`. Giữ nguyên thư mục repo, `.env.hw` và các image Docker trên máy BTC. Nên giữ `../release-assets/` để có thể khôi phục trọng số nếu tệp trên đĩa bị hỏng.
+
+<a id="offline"></a>
+## Sau khi phòng lab ngắt mạng
+
+Hai dịch vụ liên lạc qua mạng nội bộ của Docker. **Không cần khởi động lại Docker hay ghép lại trọng số khi ngắt Internet.**
+
+Chạy `btc ps` trong phiên Bash đã dùng ở bước 4. Nếu vừa mở terminal mới, vào thư mục repo và khai báo lại hàm `btc` ở [phần khởi động](#restart) trước khi kiểm tra.
+
+- Nếu `local-llm-server` và `pc-taarag-app` đều báo `healthy`, chuyển thẳng đến [chấm theo lô](#batch).
+- Nếu đã tắt máy hoặc dừng dịch vụ, dùng [khối lệnh khởi động ngoại tuyến](#restart).
 
 <a id="restart"></a>
 ## Khởi động những lần tiếp theo
@@ -270,23 +267,11 @@ PY
 
 </details>
 
+<a id="demo"></a>
 <details>
 <summary>Demo trình duyệt tùy chọn dùng FT-V2 GGUF Q4_K_M</summary>
 
-[Demo localhost](demo/docker-compose.demo.yml) dùng llama-server và truy xuất trên CPU. Nếu cần demo, lấy thêm image này ở **bước 1** trên máy có Internet và chuyển tệp `pc-taarag-demo.tar` cùng hai image thi đấu.
-
-```bash
-llama=ghcr.io/ggml-org/llama.cpp@sha256:ee14771752d4bbddfef9acd9511660c974cd4e8f53fe2930d751dd541bbc2c99
-docker pull --platform linux/amd64 "$llama"
-docker tag "$llama" pc-taarag/llama-offline:1.0.0-rc3
-docker image save -o ../pc-taarag-demo.tar pc-taarag/llama-offline:1.0.0-rc3
-```
-
-**Lần đầu trên máy BTC**, nạp image demo từ thư mục repo. Tệp GGUF đã được ghép cùng bộ trọng số ở bước 3.
-
-```bash
-docker image load -i ../pc-taarag-demo.tar
-```
+[Demo localhost](demo/docker-compose.demo.yml) dùng image llama-server đã tải ở [bước 2](#images) và tệp GGUF đã ghép ở [bước 3](#restore). Demo chạy truy xuất trên CPU.
 
 **Mỗi lần mở demo**, dừng phiên chấm nếu đang chạy rồi khởi động giao diện tại [127.0.0.1:8080](http://127.0.0.1:8080).
 
@@ -296,7 +281,7 @@ PC_TAARAG_APP_IMAGE=pc-taarag/app-offline:1.0.0 \
   docker compose -f demo/docker-compose.demo.yml up -d --pull never --wait --wait-timeout 600
 ```
 
-Khi truy cập từ máy khác, dùng SSH chuyển tiếp cổng `ssh -L 8080:127.0.0.1:8080 user@may-btc`. Dừng demo bằng `docker compose -f demo/docker-compose.demo.yml down` trước khi bật lại phiên chấm.
+Dừng demo bằng `docker compose -f demo/docker-compose.demo.yml down` trước khi [mở lại phiên chấm](#restart).
 
 </details>
 
@@ -306,7 +291,7 @@ Khi truy cập từ máy khác, dùng SSH chuyển tiếp cổng `ssh -L 8080:12
 | Dấu hiệu | Cách kiểm tra |
 | --- | --- |
 | Mất `.env.hw` hoặc đổi GPU | Tạo lại `.env.hw` bằng khối lệnh đầu [bước 4](#start), rồi [khởi động lại](#restart). |
-| Thiếu image khi chạy ngoại tuyến | Kiểm tra `docker image ls` và nạp lại `pc-taarag-images.tar` theo [bước 2](#transfer). Compose cần đúng hai tên image ở bước 1. |
+| Compose không tìm thấy image | Kiểm tra `docker image ls` và tên image ở [bước 2](#images). Nếu đã có image đúng phiên bản, dùng `docker tag` để gắn lại tên. Nếu thiếu image, hoàn tất bước 2 khi còn Internet. |
 | Tải bị ngắt hoặc sai SHA-256 của một phần | Tải lại riêng phần lỗi vào `../release-assets/`, kiểm tra SHA-256 theo [bước 1](#prepare) rồi tiếp tục cài đặt. |
 | Tệp trọng số đã ghép bị thiếu hoặc sai SHA-256 | Dừng dịch vụ, chuyển riêng tệp hỏng ra khỏi `frozen_models/` nếu có. Chuẩn bị đủ 11 phần trong `../release-assets/` rồi chạy lại [bước 3](#restore). Script kiểm tra các tệp hợp lệ và chỉ ghi tệp còn thiếu. |
 | Docker không thấy GPU | Kiểm tra `nvidia-smi` và cả hai lệnh kiểm tra BF16. Xác minh driver, NVIDIA Container Toolkit và GPU được cấp cho Docker. |
