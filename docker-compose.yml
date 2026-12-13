@@ -83,7 +83,7 @@ services:
       retries: 30
 
   web:
-    image: nhatlong12cc/pc-taarag-app:1.0.3-btc-9015@sha256:397a1e8a743f01dbb02f24f404adafbecd3c9ef819b967e589f1a13b5f68d902
+    image: nhatlong12cc/pc-taarag-app:1.0.4-btc-9015@sha256:147013c2e1b131f68ddf986f9bb297a2c46861fcb70fe023683382e6d28e097f
     platform: linux/amd64
     pull_policy: missing
     depends_on:

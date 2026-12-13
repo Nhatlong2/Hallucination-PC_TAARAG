@@ -39,9 +39,9 @@ Tiếp tục sử dụng dịch vụ đang chạy trên cùng máy. Giao diện 
 
 ## Cập nhật máy đang chạy bản cũ
 
-Bản web `1.0.3-btc-9015` bổ sung CALC-FIX-19 đến CALC-FIX-24. Các bản vá mở rộng xử lý bài tính thời gian và truyền dẫn, mã bit và khung, lập lịch, hàng đợi, xác suất và BER. Hệ thống kiểm tra kết quả công cụ với từng phương án trước khi chốt tập đáp án.
+Bản web `1.0.4-btc-9015` dùng `B30_manchester` làm mặc định cho FT-V2 BF16. Nhánh `adaptive_fast_path_off` bật tính năng `{30}` và đối chiếu Manchester khi đề cho đủ quy ước. Lượt chốt E06 dùng công cụ `submit_answer`.
 
-**Máy đã chạy bản 1.0.2 chỉ cần cập nhật dịch vụ `web`.** Docker dùng lại các lớp image đã tải, các volume FT-V2 BF16 và chỉ mục v3. Lần cập nhật này chỉ bổ sung một lớp mã ứng dụng vào image web.
+**Máy đang chạy bản 1.0.3 chỉ cần cập nhật dịch vụ `web`.** Docker dùng lại các lớp image đã tải và các volume FT-V2 BF16, chỉ mục v3. Bản cập nhật bổ sung một lớp mã ứng dụng.
 
 Khi máy còn Internet, tải [docker-compose.yml mới](https://raw.githubusercontent.com/Nhatlong2/Hallucination-PC_TAARAG/main/docker-compose.yml) thay cho tệp cũ trong cùng thư mục. Nếu dùng bản clone GitHub, chạy `git pull --ff-only`. Compose cũ ghim mã SHA-256 của image cũ nên chỉ khởi động lại sẽ không nhận bản vá.
 
@@ -53,7 +53,7 @@ docker compose up -d --no-deps web
 docker compose ps web
 ```
 
-Đợi `docker compose ps web` hiển thị phiên bản `1.0.3-btc-9015` và trạng thái `healthy` rồi mở lại [giao diện cổng 9015](http://127.0.0.1:9015/). Nếu toàn bộ dịch vụ đang dừng, dùng `docker compose up -d` để khởi động cả hệ thống. Giữ nguyên các volume dữ liệu.
+Đợi `docker compose ps web` hiển thị phiên bản `1.0.4-btc-9015` và trạng thái `healthy` rồi mở lại [giao diện cổng 9015](http://127.0.0.1:9015/). Nếu toàn bộ dịch vụ đang dừng, dùng `docker compose up -d` để khởi động cả hệ thống. Giữ nguyên các volume dữ liệu.
 
 <a id="restart"></a>
 ## Khởi động những lần tiếp theo
@@ -88,7 +88,7 @@ Các bước này chỉ dùng để tái tạo gói Docker. Tải 11 phần và 
 (cd ../release-assets && sha256sum -c SHA256SUMS)
 python3.11 scripts/restore_submission_weights.py --parts-dir ../release-assets
 docker build --platform linux/amd64 -f deploy/models.Dockerfile -t nhatlong12cc/pc-taarag-models:ft-v2-74add1b4-v3 .
-docker build --platform linux/amd64 -f deploy/web.Dockerfile -t nhatlong12cc/pc-taarag-app:1.0.3-btc-9015 .
+docker build --platform linux/amd64 -f deploy/web.Dockerfile -t nhatlong12cc/pc-taarag-app:1.0.4-btc-9015 .
 ```
 
 [Image dữ liệu](deploy/models.Dockerfile) chỉ lấy bộ BF16, hai mô hình BGE và chỉ mục. Tệp GGUF được giữ riêng cho bản demo cũ. [Image web](deploy/web.Dockerfile) dùng đúng `requirements.lock.txt`. Khi phát hành bản mới, dùng tag mới và cập nhật digest trong Compose sau khi kiểm tra.

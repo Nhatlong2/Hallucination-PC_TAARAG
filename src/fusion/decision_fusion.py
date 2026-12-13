@@ -41,6 +41,7 @@ from src.contracts.models import (
     VerificationResult,
     canonicalize_answer_labels,
 )
+from src.fusion.answer_consistency import compound_options
 from src.fusion.calibration import has_negation_cue
 from src.orchestrator.bitfield_calculation import asks_bitfield_extraction, build_bitfield_plan
 from src.orchestrator.bus_utilization import (
@@ -48,8 +49,10 @@ from src.orchestrator.bus_utilization import (
     build_bus_utilization_plan,
     strip_unit_conventions,
 )
+from src.orchestrator.compound_calculation import build_compound_plan, compound_question_intent
 from src.orchestrator.constraint_calculation import build_constraint_plan
 from src.orchestrator.data_calculation import build_data_plan
+from src.orchestrator.engineering_calculation import build_engineering_plan
 from src.orchestrator.frame_fragmentation import (
     asks_frame_fragmentation,
     build_frame_fragmentation_plan,
@@ -63,6 +66,7 @@ from src.orchestrator.parallel_power_calculation import (
     build_parallel_power_plan,
 )
 from src.orchestrator.serial_calculation import build_serial_time_plan
+from src.orchestrator.technical_calculation import build_technical_plan
 from src.orchestrator.timing_calculation import build_timing_plan
 from src.orchestrator.verified_calculation import VerifiedPlan
 from src.retrieval.reranker import CrossEncoderScorer
@@ -1008,6 +1012,13 @@ def compute_tool_consistency(
     if not tool_history or len(ordered_options) < 2:
         return None
 
+    composite = _compound_alignment(question, tool_history, ())
+    if composite is not None:
+        selected = composite.aligned_labels
+        if not selected or len(selected) == len(ordered_options):
+            return None
+        return {opt.label: float(opt.label in selected) / len(selected) for opt in ordered_options}
+
     structured = _structured_alignment(question, tool_history, ())
     if structured is not None:
         selected = structured.aligned_labels
@@ -1052,6 +1063,8 @@ def compute_tool_consistency(
             # Intermediate attenuation and a bare rounded limit cannot vote by magnitude.
             return None
 
+    if compound_options(question):
+        return None
     hits: dict[AnswerLabel, float] = {opt.label: 0.0 for opt in ordered_options}
     option_numbers: dict[AnswerLabel, list[float]] = {
         opt.label: _extract_scalar_numbers(opt.text) for opt in ordered_options
@@ -1149,14 +1162,42 @@ def build_verified_plan(question: QuestionInput) -> VerifiedPlan | None:
     # Never resolve a compound question by accepting the first partial interpretation.
     try:
         plans = [
-            plan for builder in (build_timing_plan, build_data_plan, build_constraint_plan)
+            plan for builder in (
+                build_timing_plan, build_data_plan, build_constraint_plan, build_engineering_plan,
+            )
             if (plan := builder(question)) is not None
         ]
+        technical = build_technical_plan(question, interfaces=_mc_subnet_inputs(stem))
+        if technical is not None:
+            plans.append(technical)
     except (ArithmeticError, ValueError):
         return None
     if len(plans) != 1 or not plans[0].covers(question):
         return None
     return plans[0]
+
+
+def _compound_alignment(
+    question: QuestionInput,
+    history: Sequence[tuple[ToolCall, ToolResult]],
+    original: tuple[AnswerLabel, ...],
+) -> ToolOptionAlignmentResult | None:
+    plan = build_compound_plan(question)
+    if not plan:
+        return None
+    ids = plan.verify(history)
+    prior = original[0] if original else None
+    if not ids:
+        return ToolOptionAlignmentResult(
+            False, prior, prior, original_labels=original, aligned_labels=original,
+            reason="incomplete_compound_proof",
+        )
+    return ToolOptionAlignmentResult(
+        original != plan.labels, prior, plan.labels[0], matched_tool=plan.proofs[-1].tool_name,
+        matched_target=plan.kind, original_labels=original, aligned_labels=plan.labels,
+        verified_call_id=ids[-1], source_call_id=ids[0], verified_rationale=plan.rationale,
+        reason="authoritative_compound_alignment" if original != plan.labels else "already_aligned",
+    )
 
 
 def _structured_alignment(
@@ -1166,12 +1207,23 @@ def _structured_alignment(
 ) -> ToolOptionAlignmentResult | None:
     """No fallback to raw number matching for an intermediate or unrelated operation."""
     plan = build_verified_plan(question)
-    if plan is None:
+    # These targets already support aggregated, independently verified tool histories.
+    if plan is None or plan.kind in {"ipv4_pair", "ipv4_subnet", "direct_conversion"}:
         return None
     prior = original[0] if original else None
     for call, result in reversed(tool_history):
         if plan.verifies(call, result):
             changed = original != plan.labels
+            target = plan.kind
+            reason = f"authoritative_{plan.kind}_alignment"
+            if (
+                question.question_type == QuestionType.SINGLE_CHOICE
+                and plan.kind == "modbus_checksum"
+            ):
+                # The existing SC audit contract identifies the checksum as displayed
+                # (including wire order), not the name of the computation.
+                target = next(opt.text for opt in question.options if opt.label == plan.labels[0])
+                reason = "authoritative_tool_alignment"
             return ToolOptionAlignmentResult(
                 applied=changed,
                 original_label=prior,
@@ -1179,11 +1231,17 @@ def _structured_alignment(
                 original_labels=original,
                 aligned_labels=plan.labels,
                 matched_tool=plan.tool_name,
-                matched_target=plan.kind,
+                matched_target=target,
                 verified_call_id=call.call_id,
                 verified_rationale=plan.rationale,
-                reason=f"authoritative_{plan.kind}_alignment" if changed else "already_aligned",
+                reason=reason if changed else "already_aligned",
             )
+    # Legacy single-choice traces can contain a valid intermediate calculation
+    # followed by an explicit arithmetic step in the submitted explanation.
+    if question.question_type == QuestionType.SINGLE_CHOICE and plan.kind in {
+        "segment_limits", "echo_delay",
+    }:
+        return None
     return ToolOptionAlignmentResult(
         False, prior, prior, original_labels=original, aligned_labels=original,
         reason="unverified_structured_calculation",
@@ -2025,6 +2083,7 @@ def align_multi_choice_with_tool_outputs(
     candidate_labels: Sequence[AnswerLabel],
     tool_history: Sequence[tuple[ToolCall, ToolResult]],
     rel_tol: float = DEFAULT_NUMERIC_REL_TOL,
+    verify_components: bool = True,
 ) -> ToolOptionAlignmentResult:
     """Align positive multi-choice solutions after verifying every option."""
     orig = tuple(canonicalize_answer_labels(candidate_labels))
@@ -2038,11 +2097,16 @@ def align_multi_choice_with_tool_outputs(
     if question.question_type != QuestionType.MULTI_CHOICE:
         return replace(unchanged, reason="not_multi_choice")
     stem = question.question_text
-    if _has_option_negation_question_cue(stem) or _UNEQUAL_QUANTITY_RE.search(stem):
+    intent = compound_question_intent(stem) if verify_components else stem
+    if _has_option_negation_question_cue(intent) or _UNEQUAL_QUANTITY_RE.search(stem):
         return replace(unchanged, reason="negation_question_guarded")
     if asks_optical_link_budget(question):
         return _align_optical_link_budget(question, unchanged, tool_history)
     if tool_history:
+        if verify_components:
+            composite = _compound_alignment(question, tool_history, orig)
+            if composite is not None:
+                return composite
         structured = _structured_alignment(question, tool_history, orig)
         if structured is not None:
             return structured
@@ -2576,6 +2640,7 @@ def align_answer_with_tool_outputs(
     tool_history: Sequence[tuple[ToolCall, ToolResult]],
     rationale: str = "",
     rel_tol: float = DEFAULT_NUMERIC_REL_TOL,
+    verify_components: bool = True,
 ) -> ToolOptionAlignmentResult:
     """Detect and repair single-choice letter slips against verified deterministic tool outputs."""
     if question.question_type != QuestionType.SINGLE_CHOICE:
@@ -2599,7 +2664,10 @@ def align_answer_with_tool_outputs(
             aligned_label=candidate_label,
             reason="no_tool_history",
         )
-    if _has_option_negation_question_cue(question.question_text):
+    intent = question.question_text
+    if verify_components:
+        intent = compound_question_intent(intent)
+    if _has_option_negation_question_cue(intent):
         return ToolOptionAlignmentResult(
             applied=False,
             original_label=candidate_label,
@@ -2616,6 +2684,10 @@ def align_answer_with_tool_outputs(
             reason="insufficient_options",
         )
 
+    if verify_components:
+        composite = _compound_alignment(question, tool_history, (candidate_label,))
+        if composite is not None:
+            return composite
     verified = (
         _structured_alignment(question, tool_history, (candidate_label,))
         or _bitfield_alignment(question, tool_history, candidate_label)
@@ -2628,6 +2700,10 @@ def align_answer_with_tool_outputs(
     if verified is not None:
         return verified
 
+    if verify_components and compound_options(question):
+        return ToolOptionAlignmentResult(
+            False, candidate_label, candidate_label, reason="compound_scalar_guarded",
+        )
     option_numbers: dict[AnswerLabel, list[float]] = {
         opt.label: _extract_scalar_numbers(opt.text) for opt in ordered_options
     }

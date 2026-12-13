@@ -21,14 +21,14 @@ import logging
 import math
 import time
 from collections.abc import Callable, Sequence
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import ValidationError
 
 from src.agents.llm_client import LLMResponse, LocalLLMClient, build_final_decision_schema
 from src.agents.mc_binary_decomposition import DecompositionResult, PerOptionBinaryDecomposer
 from src.agents.prompt_builder import PromptBuilder
-from src.agents.tool_parser import parse_agent_output
+from src.agents.tool_parser import parse_agent_output, parse_terminal_output
 from src.config.loader import MAX_HARD_TIMEOUT_SECONDS, AppConfig
 from src.contracts.models import (
     AgentState,
@@ -45,6 +45,7 @@ from src.contracts.models import (
     format_answer_labels,
 )
 from src.evaluation.baselines import build_rag_messages, extract_rationale_from_json
+from src.fusion.answer_consistency import contradicted_labels, manchester_result
 from src.fusion.calibration import LogprobCalibrator, should_trigger_verification
 from src.fusion.decision_fusion import (
     DecisionFusionEngine,
@@ -59,6 +60,7 @@ from src.observability.hw_monitor import HardwareMonitor
 from src.orchestrator.bitfield_calculation import build_bitfield_plan
 from src.orchestrator.budget import BudgetController
 from src.orchestrator.bus_utilization import build_bus_utilization_plan
+from src.orchestrator.compound_calculation import CompoundPlan, build_compound_plan, compound_intent
 from src.orchestrator.context_compressor import (
     MAX_WORKING_MEMORY_EVIDENCES,
     ContextCompressor,
@@ -69,14 +71,17 @@ from src.orchestrator.fast_path_router import (
     has_deterministic_calc_trigger,
     needs_textbook_reference_for_calc,
 )
+from src.orchestrator.formula_verification import build_formula_check
 from src.orchestrator.frame_fragmentation import (
     asks_frame_fragmentation,
     build_frame_fragmentation_plan,
 )
 from src.orchestrator.optical_link_budget import build_optical_link_budget_plan
+from src.orchestrator.option_evidence import review_choices, supplement
 from src.orchestrator.parallel_power_calculation import build_parallel_power_plan
 from src.orchestrator.propagation_calculation import build_propagation_ratio_plan
 from src.orchestrator.serial_calculation import build_serial_time_plan
+from src.orchestrator.verified_calculation import VerifiedPlan
 from src.retrieval.hybrid_engine import HybridRetrievalEngine
 from src.retrieval.reformulator import QueryReformulator
 from src.retrieval.sanitizer import sanitize_retrieved_text
@@ -123,6 +128,9 @@ _LLM_UNAVAILABLE_CODES: frozenset[str] = frozenset(
 
 # FR-016 / M5-T01: maximum elapsed time allowing a single adaptive reformulation round
 DEFAULT_REFORMULATION_MAX_ELAPSED_S = 8.0
+# FT-V2 competition uses B30 with the Manchester check, selected separately below.
+PHASE_TWO_FEATURES = frozenset({30})
+B30Experiment = Literal["off", "manchester", "submit_schema"]
 
 
 def extract_option_probs_from_llm(
@@ -345,6 +353,19 @@ class AgentOrchestrator:
         self.last_mc_decomposition_result: DecompositionResult | None = None
         self.last_fast_path_decision: FastPathDecision | None = None
         self.last_tool_alignment_result: ToolOptionAlignmentResult | None = None
+        self.last_phase2: dict[str, Any] = {}
+        self.phase2_features = (
+            PHASE_TWO_FEATURES if config.llm.model_id.endswith("-ft-v2")
+            and config.fast_path.mode == "auto" and config.tools_policy.adaptive_selection_enabled
+            and config.tool_mode == "real" and self.decision_fusion is None else frozenset()
+        )
+        self.b30_experiment: B30Experiment = (
+            "manchester"
+            if self.phase2_features
+            and config.environment == "competition"
+            and config.mc_binary_decomposition.mode == "off"
+            else "off"
+        )
         self._clock = clock
         self._hard_timeout_override_s = (
             float(hard_timeout_override_s) if hard_timeout_override_s is not None else None
@@ -468,6 +489,96 @@ class AgentOrchestrator:
                 },
             )
 
+    @staticmethod
+    def _apply_calculation(
+        question: QuestionInput, state: AgentState, labels: Sequence[AnswerLabel], rationale: str,
+    ) -> None:
+        state.main_candidates = list(labels)
+        state.main_candidate = labels[0]
+        state.main_option_probs = {
+            option.label: 1.0 / len(labels) if option.label in labels else 0.0
+            for option in question.options
+        }
+        state.main_rationale = rationale
+
+    def _verify_react_formula(
+        self, question: QuestionInput, state: AgentState, plan: VerifiedPlan,
+    ) -> bool:
+        """Accept only the complete calculation, including the requested output scale."""
+        verified_id = next((
+            call.call_id for call, result in reversed(state.tool_history)
+            if plan.verifies(call, result)
+        ), None)
+        if self.audit_logger is not None:
+            self.audit_logger.write_event(
+                "react_formula_check",
+                {
+                    "kind": plan.kind, "verified_call_id": verified_id,
+                    "status": "verified" if verified_id else "unconfirmed",
+                    "answers": [label.value for label in plan.labels] if verified_id else [],
+                    "option_checks": {
+                        label.value: value for label, value in (plan.checks or {}).items()
+                    } if verified_id else {},
+                },
+                question_id=question.question_id,
+            )
+        if not verified_id:
+            return False
+        self._apply_calculation(question, state, plan.labels, plan.rationale)
+        state.stop_reason = "VERIFIED_REACT_FORMULA"
+        return True
+
+    def _execute_compound(
+        self, question: QuestionInput, state: AgentState, budget: BudgetController,
+        active: Sequence[str], plan: CompoundPlan,
+    ) -> float:
+        """Admit the whole plan before using any of the remaining P0 budget."""
+        event: dict[str, Any] = {"kind": plan.kind, "status": "not_admitted"}
+        self.last_phase2["compound"] = event
+        if (
+            not state.mandatory_retrieval_executed or not budget.can_call_tool(state)[0]
+            or len(plan.proofs) > state.max_tool_calls - state.tool_call_count
+            or not plan.proofs or not all(proof.covers(question) for proof in plan.proofs)
+        ):
+            return 0.0
+        calls = []
+        hashes = set(state.seen_call_hashes)
+        for proof in plan.proofs:
+            tool = self.tool_registry.get(proof.tool_name)
+            if tool is None or tool.is_stub or tool.name not in active:
+                return 0.0
+            try:
+                tool.input_model.model_validate(proof.arguments)
+            except ValidationError:
+                return 0.0
+            call = self.tool_executor.make_tool_call(tool.name, proof.arguments)
+            if call.args_hash in hashes:
+                return 0.0
+            hashes.add(call.args_hash)
+            calls.append(call)
+        started = self._clock()
+        event["status"] = "incomplete"
+        for call, proof in zip(calls, plan.proofs, strict=True):
+            if not budget.can_call_tool(state)[0]:
+                break
+            state.current_phase = "TOOL_EXECUTION"
+            state.seen_call_hashes.add(call.args_hash)
+            state.tool_call_count += 1
+            result = self.tool_executor.execute_validated(
+                call, remaining_time_s=budget.remaining_budget(cap=5.0),
+            )
+            self._record_tool_observation(state, call, result)
+            if not proof.verifies(call, result):
+                break
+        ids = plan.verify(state.tool_history)
+        if ids and not budget.is_hard_timeout_reached():
+            self._apply_calculation(question, state, plan.labels, plan.rationale)
+            state.stop_reason = f"deterministic_{plan.kind}"
+            event.update(status="verified", call_ids=ids, option_checks=plan.checks)
+        if self.audit_logger is not None:
+            self.audit_logger.write_event("compound_proof", event, question_id=question.question_id)
+        return (self._clock() - started) * 1000.0
+
     def _try_deterministic_calculation(
         self, question: QuestionInput, state: AgentState, budget: BudgetController,
         active_tool_names: Sequence[str],
@@ -584,14 +695,7 @@ class AgentOrchestrator:
                 resolved = scalar.resolve(value)
         if resolved is not None:
             label, rationale = resolved
-            state.main_candidate = label
-            state.main_candidates = list(selected_labels) if selected_labels else [label]
-            selected_prob = 1.0 / len(state.main_candidates)
-            state.main_option_probs = {
-                option.label: selected_prob if option.label in state.main_candidates else 0.0
-                for option in question.options
-            }
-            state.main_rationale = rationale
+            self._apply_calculation(question, state, selected_labels or [label], rationale)
             state.stop_reason = f"deterministic_{kind}"
         elif result.status == "ok":
             # Never let an unverified observation vote again during Phase 5.
@@ -682,6 +786,11 @@ class AgentOrchestrator:
         self.last_mc_decomposition_result = None
         self.last_fast_path_decision = None
         self.last_tool_alignment_result = None
+        features = self.phase2_features
+        experiment = self.b30_experiment if features == PHASE_TWO_FEATURES else "off"
+        self.last_phase2 = {"features": sorted(features)}
+        if experiment != "off":
+            self.last_phase2["b30_experiment"] = experiment
         q_time_budget_s = float(question.time_budget_seconds)
         if self._hard_timeout_override_s is not None:
             meta_budget = question.metadata.get("_demo_time_budget_seconds")
@@ -850,20 +959,35 @@ class AgentOrchestrator:
                     )
 
             # Select once so that structured calculations and ReAct share the same cap.
+            binary = (
+                30 in features and question.question_type != QuestionType.TRUE_FALSE
+                and compound_intent(question.question_text) == "binary_modbus_decode"
+            )
             active_tool_names = self.tool_registry.select_allowed_tool_names(
                 question,
                 adaptive=self.config.tools_policy.adaptive_selection_enabled,
                 max_tools=self.config.tools_policy.max_active_tools,
+                prioritize_binary=binary,
             )
+            self.last_phase2["active_tools"] = list(active_tool_names)
+            composite = None
             if not step0_timed_out and state.mandatory_retrieval_executed:
-                tool_latency_ms += self._try_deterministic_calculation(
-                    question, state, budget, active_tool_names,
-                )
+                if 30 in features:
+                    composite = build_compound_plan(question)
+                if composite:
+                    tool_latency_ms += self._execute_compound(
+                        question, state, budget, active_tool_names, composite,
+                    )
+                else:
+                    tool_latency_ms += self._try_deterministic_calculation(
+                        question, state, budget, active_tool_names,
+                    )
             calculation_completed = state.main_candidate is not None
 
             # Conditional Adaptive Query Reformulation (FR-016 / M5-T01; off in MVP E05)
             # Keep original Step-0 evidence for strongly signalled calculations.
             adaptive_cfg = self.config.retrieval.adaptive_retrieval
+            ref_queries: list[str] = []
             if (
                 not step0_timed_out
                 and not calculation_completed
@@ -873,7 +997,7 @@ class AgentOrchestrator:
                 and ret_resp is not None
                 and ret_resp.max_rerank_score < self.config.retrieval.weak_evidence_threshold
             ):
-                calc_triggers = has_deterministic_calc_trigger(question)
+                calc_triggers = has_deterministic_calc_trigger(question, compound=30 in features)
                 skip_for_calc = bool(calc_triggers) and not needs_textbook_reference_for_calc(
                     question
                 )
@@ -910,7 +1034,6 @@ class AgentOrchestrator:
                         )
                 else:
                     t_ref = self._clock()
-                    ref_queries: list[str] = []
                     ref_entities: list[str] = []
                     ref_status = "error"
                     try:
@@ -994,6 +1117,7 @@ class AgentOrchestrator:
                     mode="auto",
                     weak_evidence_threshold=fp_cfg.weak_evidence_threshold,
                     enable_tool_triggers=fp_cfg.enable_tool_triggers,
+                    compound=30 in features,
                 )
                 if calculation_completed:
                     fp_dec = fp_dec.model_copy(
@@ -1009,7 +1133,18 @@ class AgentOrchestrator:
                         fp_dec.model_dump(mode="json"),
                         question_id=question.question_id,
                     )
-                if not fast_path_completed and fp_dec.route == "fast_path_e04":
+                use_e04 = not fast_path_completed and fp_dec.route == "fast_path_e04"
+                if use_e04 and 28 in features and state.mandatory_retrieval_executed:
+                    started = self._clock()
+                    supplement(
+                        question, state, self.retrieval_engine, budget, self.config,
+                        len(ref_queries), self.last_phase2,
+                    )
+                    retrieval_latency_ms += (self._clock() - started) * 1000.0
+                    if budget.is_hard_timeout_reached():
+                        state.stop_reason = "HARD_TIMEOUT_REACHED"
+                        step0_timed_out = True
+                if use_e04 and not step0_timed_out:
                     state.current_phase = "PLAN_ACT"
                     fp_messages = build_rag_messages(question, state.evidences)
                     t_fp = self._clock()
@@ -1070,20 +1205,73 @@ class AgentOrchestrator:
                 state.current_phase = "PLAN_ACT"
             active_schemas = self.tool_registry.export_openai_schemas(active_tool_names)
 
+            formula = None
+            if (
+                not fast_path_completed and not step0_timed_out
+                and self.decision_fusion is None
+                and self.config.tools_policy.adaptive_selection_enabled
+                and state.mandatory_retrieval_executed and not budget.is_hard_timeout_reached()
+            ):
+                formula = build_verified_plan(question) or build_formula_check(question)
+                if formula:
+                    tool = self.tool_registry.get(formula.tool_name)
+                    if tool is None or tool.is_stub or formula.tool_name not in active_tool_names:
+                        formula = None
+            checked_calls = state.tool_call_count
             while not step0_timed_out and not fast_path_completed:
+                if (
+                    formula and state.tool_call_count > checked_calls
+                    and not budget.is_hard_timeout_reached()
+                ):
+                    checked_calls = state.tool_call_count
+                    if self._verify_react_formula(question, state, formula):
+                        calculation_completed = True
+                        break
                 can_step, stop_reason = budget.can_take_step(state)
                 if not can_step:
                     state.stop_reason = stop_reason
                     break
+                if (
+                    31 in features and state.tool_history and budget.can_force_finalize()
+                    and (
+                        state.tool_call_count >= state.max_tool_calls
+                        or (state.step_count + 1 == state.max_steps and
+                            state.tool_history[-1][1].status == "duplicate_skipped")
+                    )
+                ):
+                    # All remaining work is answer selection. Use the existing constrained
+                    # finalizer once instead of asking for another free-form tool action.
+                    state.stop_reason = "CONSTRAINED_LAST_STEP"
+                    break
 
                 state.step_count += 1
+                terminal_turn = (
+                    state.step_count == state.max_steps
+                    or state.tool_call_count >= state.max_tool_calls
+                )
+                terminal_schema = None
                 runtime_notice: str | None = None
-                if state.step_count == state.max_steps or (
-                    state.tool_call_count >= state.max_tool_calls
-                ):
+                if terminal_turn and experiment == "submit_schema":
+                    terminal_schema = build_final_decision_schema(question)
+                    terminal_schema["properties"]["rationale"]["minLength"] = 3
+                    label_key = terminal_schema["required"][1]
+                    runtime_notice = (
+                        "[RUNTIME NOTICE] Đây là lượt kết luận. Đối chiếu từng đại lượng "
+                        "và đơn vị với bằng chứng, kể cả khi công cụ chỉ cho kết quả trung gian. "
+                        f'Chỉ xuất JSON gồm "rationale" và "{label_key}".'
+                    )
+                    turns = self.last_phase2.setdefault("terminal_schema_turns", [])
+                    turns.append(state.step_count)
+                elif terminal_turn:
                     runtime_notice = (
                         "[RUNTIME NOTICE] Đây là bước cuối hoặc đã hết hạn mức gọi công cụ. "
                         "KHÔNG gọi thêm công cụ nghiệp vụ; hãy gọi ngay `submit_answer`."
+                    )
+                elif formula and formula.tool_name == "safe_calculator":
+                    runtime_notice = (
+                        "Kiểm tra đại lượng cuối và đơn vị. Xác minh bằng safe_calculator "
+                        f"với precision={formula.arguments['precision']}, "
+                        f"expression={formula.arguments['expression']}."
                     )
 
                 messages, _, _ = self.context_compressor.compress_for_main_messages(
@@ -1099,7 +1287,8 @@ class AgentOrchestrator:
                 t_llm = self._clock()
                 llm_resp = self.main_llm.generate_safe(
                     messages=messages,
-                    tools=active_schemas,
+                    tools=None if terminal_schema is not None else active_schemas,
+                    guided_json=terminal_schema,
                     max_tokens=self.config.budget.max_completion_tokens_per_step,
                     temperature=self.config.llm.temperature,
                     seed=self.config.llm.seed,
@@ -1122,12 +1311,26 @@ class AgentOrchestrator:
                         llm_connection_broken = True
                     break
 
-                action = parse_agent_output(
-                    llm_resp,
-                    allowlist=self.tool_registry.allowlist,
-                    step_index=state.step_count,
-                    question_type=question.question_type,
-                )
+                if terminal_schema is not None:
+                    if budget.is_hard_timeout_reached():
+                        state.stop_reason = "HARD_TIMEOUT_REACHED"
+                        break
+                    action = parse_terminal_output(
+                        llm_resp,
+                        question_type=question.question_type,
+                        valid_labels=valid_label_set,
+                        max_rationale_chars=terminal_schema["properties"]["rationale"]["maxLength"],
+                    )
+                else:
+                    action = parse_agent_output(
+                        llm_resp,
+                        allowlist=(
+                            frozenset(active_tool_names) if 30 in features
+                            else self.tool_registry.allowlist
+                        ),
+                        step_index=state.step_count,
+                        question_type=question.question_type,
+                    )
 
                 # Branch A: Valid Final Submission (TL-021 submit_answer or Tier-3 direct JSON)
                 if action.kind == "FINAL_SUBMISSION":
@@ -1510,6 +1713,7 @@ class AgentOrchestrator:
             fusion_scores: dict[AnswerLabel, float] | None = None
             fused_answers: list[AnswerLabel] | None = None
             is_multi_choice = question.question_type == QuestionType.MULTI_CHOICE
+            self.last_phase2["before_alignment"] = list(state.main_candidates)
             authoritative_mc_alignment = calculation_completed and is_multi_choice
             if self.decision_fusion is not None and state.main_candidate is not None:
                 try:
@@ -1545,6 +1749,7 @@ class AgentOrchestrator:
                         question=question,
                         candidate_labels=state.main_candidates or [state.main_candidate],
                         tool_history=state.tool_history,
+                        verify_components=31 in features or composite is not None,
                     )
                     authoritative_mc_alignment = (
                         align_res.matched_tool in {
@@ -1563,7 +1768,17 @@ class AgentOrchestrator:
                         candidate_label=state.main_candidate,
                         tool_history=state.tool_history,
                         rationale=state.main_rationale,
+                        verify_components=31 in features or composite is not None,
                     )
+                if formula and align_res.applied and align_res.verified_call_id is None:
+                    # A literal can agree with an intermediate value even when its
+                    # units or operation are wrong. Keep the agent's candidate.
+                    prior = tuple(state.main_candidates or [state.main_candidate])
+                    align_res = ToolOptionAlignmentResult(
+                        False, prior[0], prior[0], original_labels=prior, aligned_labels=prior,
+                        reason="unverified_react_formula",
+                    )
+                    authoritative_mc_alignment = False
                 self.last_tool_alignment_result = align_res
                 if (
                     align_res.applied
@@ -1650,6 +1865,47 @@ class AgentOrchestrator:
             # Runs strictly after valid baseline candidates exist and BEFORE OUTPUT_VALIDATION;
             # bypasses fuse_answer_set() and validates the final set through OutputValidator.
             mc_cfg = self.config.mc_binary_decomposition
+            if (
+                features and state.main_candidate is not None and not calculation_completed
+                and not authoritative_mc_alignment and state.mandatory_retrieval_executed
+                and not budget.is_hard_timeout_reached() and self.decision_fusion is None
+            ):
+                current = state.main_candidates or [state.main_candidate]
+                self.last_phase2["after_alignment"] = list(current)
+                if 31 in features:
+                    conflicts = contradicted_labels(current, state.main_rationale)
+                    if conflicts:
+                        self.last_phase2["rationale_conflicts"] = conflicts
+                if 31 in features or experiment == "manchester":
+                    bits = manchester_result(question)
+                    if bits is not None:
+                        label, rationale = bits
+                        self._apply_calculation(question, state, [label], rationale)
+                        self.last_phase2["edge_mapping"] = label
+                if is_multi_choice and 27 in features and mc_cfg.mode == "off":
+                    review: dict[str, Any] = {}
+                    started = self._clock()
+                    refined = review_choices(
+                        question, state, self.main_llm, budget, self.config, review,
+                    )
+                    main_llm_latency_ms += (self._clock() - started) * 1000.0
+                    self.last_phase2["review"] = review
+                    if refined and refined != current:
+                        changes = [
+                            f"{k} ({vote['evidence_id']}) {vote['quote']}"
+                            for k, vote in review["verdicts"].items()
+                            if k in set(current) ^ set(refined)
+                        ]
+                        state.main_candidate = refined[0]
+                        state.main_candidates = refined
+                        state.main_option_probs = _conservative_multi_scores(refined, valid_labels)
+                        state.main_rationale = (
+                            f"Chọn {format_answer_labels(refined)}. " + ". ".join(changes)
+                        )
+                if self.audit_logger is not None:
+                    self.audit_logger.write_event(
+                        "phase2_checks", self.last_phase2, question_id=question.question_id,
+                    )
             if mc_cfg.mode != "off" and is_multi_choice:
                 baseline_mc_raw = (
                     fused_answers

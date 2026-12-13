@@ -14,12 +14,14 @@ Strictly toggleable (default ``mode = "off"``) and 0 neural parameters:
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Literal
 from unicodedata import normalize
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.contracts.models import QuestionInput, QuestionType, RetrievalResponse
+from src.orchestrator.compound_calculation import compound_intent
 
 FastPathRoute = Literal["fast_path_e04", "agentic_e06"]
 
@@ -304,8 +306,121 @@ def _structured_calculation(text: str, options: list[str]) -> str | None:
     return None
 
 
+# Compound units absent from the ordinary scalar parser. Keep these MC-specific:
+# a denominator is part of one measurement, not another independent operand.
+_MC_COMPOUND_UNIT_RE = re.compile(
+    rf"(?<![\w.]){_NUMBER_PATTERN}\s*(?:"
+    r"(?P<speed>k?m\s*/\s*(?:[µμunm]s|h))|"
+    rf"(?P<rate>{_DATA_SIZE_PATTERN}\s*/\s*(?:[µμunm]s|giây))|"
+    r"(?P<frequency>[km]?(?:bd|baud)|(?:nghìn\s+)?(?:ký\s+hiệu|symbols?|khung|frames?)"
+    r"\s*/\s*(?:[µμunm]?s|giây))|"
+    r"(?P<length>k?m\s*/\s*(?:đoạn|nhịp|chặng))|(?P<count>lần)|"
+    rf"(?P<size>{_DATA_SIZE_PATTERN}\s*/\s*(?:khung|frame|ký\s+hiệu|symbol)))\b",
+    re.I,
+)
+_MC_COUNT_ANSWER_RE = re.compile(
+    rf"(?:^|[:=])\s*{_NUMBER_PATTERN}\s*(?:bộ|nhịp|chặng|điểm|thiết\s+bị)?\.?\s*$", re.I,
+)
+_MC_BIT_OPERATION_RE = re.compile(
+    r"\b(?:bitmask|mask|mặt\s+nạ|dịch\s+(?:trái|phải)|shift|shr|shl|(?-i:AND|OR))\b", re.I,
+)
+_MC_RELATIONS = (
+    {"length", "speed", "time"},
+    {"size", "rate", "time"},
+    {"size", "frequency", "rate"},
+    {"current", "resistance", "voltage", "power"},
+)
+
+
+def _mc_quantities(text: str) -> Counter[str]:
+    quantities = Counter(m.lastgroup for m in _MC_COMPOUND_UNIT_RE.finditer(text) if m.lastgroup)
+    scalars = _MC_COMPOUND_UNIT_RE.sub(" ", text)
+    quantities.update(m.lastgroup for m in _NUM_UNIT_RE.finditer(scalars) if m.lastgroup)
+    return quantities
+
+
+def _multi_choice_calculation(text: str, options: list[str]) -> str | None:
+    """Infer a requested calculation from compatible inputs and option quantities."""
+    if (
+        _REFERENCE_LOOKUP_RE.search(text) or _SECTION_OR_TABLE_REF_RE.search(text)
+        or re.search(
+            r"\b(?:thông số (?:kỹ thuật|danh định)|mặc định|theo chuẩn\s+[a-z]+)\b", text, re.I,
+        )
+    ):
+        return None
+    if (
+        _MC_BIT_OPERATION_RE.search(text)
+        and any(pattern.search(text) for pattern in _BINARY_LITERAL_PATTERNS)
+        and sum(any(p.search(opt) for p in _BINARY_LITERAL_PATTERNS) for opt in options) >= 2
+    ):
+        return "binary_modbus_decode"
+
+    inputs = _mc_quantities(text)
+    candidates: list[set[str]] = []
+    for option in options:
+        units = _mc_quantities(option)
+        if _MC_COUNT_ANSWER_RE.search(option):
+            units["count"] += 1
+        if units:
+            candidates.append(set(units))
+    if len(candidates) < 2:
+        return None
+
+    stem = text.lower()
+    outputs = set.union(*candidates)
+    numeric = "numeric_unit_calculation"
+    # A deadline or capacity alone is sufficient when the alternatives each
+    # specify both operands (e.g. a payload and a bitrate per configuration).
+    if inputs and re.search(r"\b(?:hạn|ngân sách|không quá|thỏa|đáp ứng|deadline)\b", stem):
+        for dimensions in _MC_RELATIONS:
+            target = dimensions.intersection(inputs)
+            operands = dimensions - target
+            if len(target) == 1 and sum(len(opt & operands) >= 2 for opt in candidates) >= 2:
+                return numeric
+    if "ratio" in outputs and _PROBABILITY_COUNT_CONTEXT_RE.search(text) and (
+        inputs["ratio"] >= 2 or _ARITH_EXPR_RE.search(text)
+        or (_PROBABILITY_COUNT_TOPIC_RE.search(text) and _count_bare_numeric_values(text) >= 2)
+    ):
+        return numeric
+    if "ratio" in outputs and re.search(r"\b(?:t[ỉỷ] lệ|phần trăm|phản hồi)\b", stem):
+        if inputs["count"] >= 2 or _ARITH_EXPR_RE.search(text):
+            return numeric
+    if inputs.total() < 2:
+        return None
+    if inputs["length"] >= 2:
+        if "count" in outputs and re.search(r"\b(?:bộ lặp|tái tạo|đoạn|nhịp|chặng|nối)\b", stem):
+            return numeric
+        if "time" in outputs and re.search(r"\b(?:vận tốc|phản xạ|vọng|mỗi [µμunm]?s)\b", stem):
+            return numeric
+    if inputs["size"] and inputs["count"] and "rate" in outputs and "mỗi giây" in stem:
+        return numeric
+    if inputs["current"] and inputs["pressure"] and "ratio" in outputs:
+        return numeric
+
+    # Two independent operands and a third dimension to derive, e.g. bits
+    # and bitrate yield duration, or current and resistance yield voltage.
+    for dimensions in _MC_RELATIONS:
+        known = dimensions.intersection(inputs)
+        if len(known) >= 2 and (dimensions - known).intersection(outputs):
+            return numeric
+    if inputs["size"] and inputs["time"] and inputs["rate"] and "time" in outputs:
+        return numeric
+    return None
+
+
 def _has_numeric_calc_intent(text: str, options: list[str]) -> bool:
     has_formula = bool(_ARITH_EXPR_RE.search(text) or _FORMULA_RE.search(text))
+    # Loss/error counts are often stated as two populations, without an equation.
+    if (
+        re.search(r"\b(?:t[ỉỷ] lệ|phần trăm)\b", text, re.I)
+        and re.search(
+            rf"(?<!\w){_NUMBER_PATTERN}\s+(bit|khung|gói|bản tin)\s+(?:bị\s+)?(?:mất|lỗi)"
+            rf"\s+(?:trên|trong)\s+(?:tổng\s+(?:số\s+)?)?{_NUMBER_PATTERN}\s+\1\b",
+            text, re.I,
+        )
+        and sum(bool(re.fullmatch(r"\s*\d+(?:[.,]\d+)?\s*%\s*", opt)) for opt in options) >= 2
+    ):
+        return True
     # Scenario-based probability and counting can have no numeral in the stem.
     if (
         _PROBABILITY_COUNT_TOPIC_RE.search(text)
@@ -357,7 +472,9 @@ def _has_numeric_calc_intent(text: str, options: list[str]) -> bool:
     )
 
 
-def has_deterministic_calc_trigger(question: QuestionInput) -> list[str]:
+def has_deterministic_calc_trigger(
+    question: QuestionInput, *, compound: bool = True,
+) -> list[str]:
     """Return strong input-backed triggers that do not benefit from query reformulation."""
     text = normalize("NFC", question.question_text)
     options = [normalize("NFC", option.text) for option in question.options]
@@ -381,10 +498,16 @@ def has_deterministic_calc_trigger(question: QuestionInput) -> list[str]:
         or (binary_intent and (has_stem_bin_literal or options_with_bin_literal >= 2))
     ):
         reasons.append("binary_modbus_decode")
-    if _has_numeric_calc_intent(text, options):
+    if compound and question.question_type != QuestionType.TRUE_FALSE:
+        extra = compound_intent(text)
+        if extra and extra not in reasons:
+            reasons.append(extra)
+    if _has_numeric_calc_intent(text, options) and "numeric_unit_calculation" not in reasons:
         reasons.append("numeric_unit_calculation")
     if not reasons and question.question_type != QuestionType.TRUE_FALSE:
         structured = _structured_calculation(text, options)
+        if structured is None and question.question_type == QuestionType.MULTI_CHOICE:
+            structured = _multi_choice_calculation(text, options)
         if structured:
             reasons.append(structured)
     return reasons
@@ -397,6 +520,7 @@ def classify_fast_path(
     mode: Literal["off", "auto"] = "auto",
     weak_evidence_threshold: float = 0.45,
     enable_tool_triggers: bool = True,
+    compound: bool = True,
 ) -> FastPathDecision:
     """Deterministically route between ``fast_path_e04`` and ``agentic_e06`` (0 neural params)."""
     max_score = float(getattr(retrieval_resp, "max_rerank_score", 0.0) or 0.0)
@@ -415,7 +539,7 @@ def classify_fast_path(
 
     tool_reasons: list[str] = []
     if enable_tool_triggers:
-        calc_triggers = has_deterministic_calc_trigger(question)
+        calc_triggers = has_deterministic_calc_trigger(question, compound=compound)
         full_text = normalize(
             "NFC", "\n".join([question.question_text, *(opt.text for opt in question.options)])
         )

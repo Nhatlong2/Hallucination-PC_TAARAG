@@ -202,6 +202,7 @@ class ToolRegistry:
         *,
         adaptive: bool = False,
         max_tools: int | None = None,
+        prioritize_binary: bool = False,
     ) -> list[str]:
         """Select active tool names for static MVP (``E05``) or adaptive domain routing (``E06``).
 
@@ -246,6 +247,11 @@ class ToolRegistry:
             else:
                 selected.append("submit_answer")
             seen.add("submit_answer")
+
+        # Only explicit bit operands reserve these slots before competing domains.
+        if prioritize_binary:
+            _add("bitwise_calculator")
+            _add("convert_number_base")
 
         haystack = " ".join(
             [question.question_text, *(opt.text for opt in question.options)]

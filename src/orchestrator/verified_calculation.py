@@ -17,13 +17,32 @@ from src.contracts.models import (
     canonicalize_answer_labels,
 )
 from src.tools.safe_math import MAX_EXPRESSION_LENGTH
+from src.tools.schemas import P0_TOOL_SCHEMAS
 from src.tools.unit_verification import tool_observation
 
 _TOOL_IDS = {
-    "safe_calculator": "TL-019",
-    "bitwise_calculator": "TL-011",
-    "convert_number_base": "TL-010",
+    name: P0_TOOL_SCHEMAS[name][0] for name in (
+        "safe_calculator", "bitwise_calculator", "convert_number_base",
+        "unit_converter", "calculate_subnet", "check_same_subnet", "modbus_decoder",
+    )
 }
+
+
+def _same_value(actual: Any, expected: Any) -> bool:
+    """Compare JSON values strictly, including batched readings (True and 1.0 differ)."""
+    if type(actual) is not type(expected):
+        return False
+    if isinstance(expected, dict):
+        return actual.keys() == expected.keys() and all(
+            _same_value(actual[key], value) for key, value in expected.items()
+        )
+    if isinstance(expected, list):
+        return len(actual) == len(expected) and all(
+            _same_value(a, e) for a, e in zip(actual, expected, strict=True)
+        )
+    if isinstance(expected, float) and not math.isfinite(expected):
+        return False
+    return actual == expected
 
 
 def _calculator_output(value: float, precision: int) -> float:
@@ -66,15 +85,10 @@ class VerifiedPlan:
 
     def matches(self, data: dict[str, Any]) -> bool:
         """Never accept a missing field, boolean-as-number or nonfinite result."""
-        if not self.expected:
-            return False
-        for key, expected in self.expected.items():
-            actual = data.get(key)
-            if type(actual) is not type(expected) or actual != expected:
-                return False
-            if type(expected) is float and not math.isfinite(expected):
-                return False
-        return True
+        return bool(self.expected) and all(
+            key in data and _same_value(data[key], expected)
+            for key, expected in self.expected.items()
+        )
 
     def _same_calculation(self, arguments: dict[str, Any], data: dict[str, Any]) -> bool:
         """Allow whitespace/parentheses and default precision on an E06 retry."""
@@ -111,11 +125,7 @@ class VerifiedPlan:
             return False
         if self.tool_name == "safe_calculator" and call.arguments != self.arguments:
             return self._same_calculation(call.arguments, data)
-        return (
-            call.arguments == self.arguments
-            and all(type(call.arguments[k]) is type(v) for k, v in self.arguments.items())
-            and self.matches(data)
-        )
+        return _same_value(call.arguments, self.arguments) and self.matches(data)
 
 
 def scalar_plan(

@@ -481,3 +481,57 @@ def parse_agent_output(
         error_message="Output did not contain a valid tool call or {A,B,C,D} JSON answer.",
         raw_text=raw_full,
     )
+
+
+def parse_terminal_output(
+    response: LLMResponse,
+    *,
+    question_type: QuestionType,
+    valid_labels: AbstractSet[AnswerLabel],
+    max_rationale_chars: int,
+) -> ParsedAction:
+    """Accept only a complete decision object on a turn with no tool schemas."""
+    raw = response.content.strip()
+    label_key = "answers" if question_type == QuestionType.MULTI_CHOICE else "answer"
+
+    def unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("Repeated decision field.")
+        return obj
+
+    try:
+        if response.tool_calls:
+            raise ValueError("Tool calls are disabled on this turn.")
+        obj = json.loads(raw, object_pairs_hook=unique_fields)
+        if not isinstance(obj, dict) or set(obj) != {"rationale", label_key}:
+            raise ValueError("Unexpected decision fields.")
+        if not isinstance(obj["rationale"], str) or len(obj["rationale"]) > max_rationale_chars:
+            raise ValueError("Decision rationale does not match the schema.")
+        raw_labels = obj[label_key] if label_key == "answers" else [obj[label_key]]
+        if (
+            not isinstance(raw_labels, list)
+            or not raw_labels
+            or any(not isinstance(lbl, str) or lbl not in valid_labels for lbl in raw_labels)
+            or len(set(raw_labels)) != len(raw_labels)
+        ):
+            raise ValueError("Decision labels must be distinct labels from the question.")
+        decision = SubmitAnswerInput.model_validate(obj, strict=True)
+    except (ValueError, RecursionError):
+        return ParsedAction(
+            kind="MALFORMED_OUTPUT",
+            error_code=ToolErrorCode.ERR_INVALID_ARGS.value,
+            error_message="Terminal output did not match the question's JSON decision schema.",
+            raw_text=raw,
+        )
+
+    labels = [AnswerLabel(lbl) for lbl in decision.answers or [decision.answer]]
+    return ParsedAction(
+        kind="FINAL_SUBMISSION",
+        tier_used=3,
+        answer=labels[0],
+        answers=labels,
+        rationale=decision.rationale,
+        payload=obj,
+        raw_text=raw,
+    )
