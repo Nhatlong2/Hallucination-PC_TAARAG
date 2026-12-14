@@ -160,12 +160,15 @@ def test_competition_web_allows_active_profile_and_blocks_others(
                     "options": {"A": "Vi sai", "B": "Đơn cực"},
                 }
             )
-            for headers, expected_status in (
-                ({"Content-Type": "application/json", "X-PC-TAARAG-Profile-Id": "adaptive_fast_path_additive"}, 200),
-                ({"Content-Type": "application/json", "X-PC-TAARAG-Profile-Id": "ADAPTIVE_FAST_PATH_ADDITIVE"}, 200),
-                ({"Content-Type": "application/json"}, 200),
-                ({"Content-Type": "application/json", "X-PC-TAARAG-Profile-Id": "adaptive_fast_path_off"}, 403),
+            for profile, expected_status in (
+                ("adaptive_fast_path_additive", 200),
+                ("ADAPTIVE_FAST_PATH_ADDITIVE", 200),
+                (None, 200),
+                ("adaptive_fast_path_off", 403),
             ):
+                headers = {"Content-Type": "application/json"}
+                if profile is not None:
+                    headers["X-PC-TAARAG-Profile-Id"] = profile
                 conn = HTTPConnection("127.0.0.1", web.server_port, timeout=5)
                 try:
                     conn.request("POST", "/predict", body=body, headers=headers)

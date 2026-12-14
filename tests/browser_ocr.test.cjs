@@ -45,6 +45,27 @@ test("OCR handles 2x2 grids, wrapped formula/text lines and space-delimited euro
   ]);
 });
 
+test("OCR recognizes lowercase space-delimited choice labels", () => {
+  const parsed = parsePastedMcq("Chọn giá trị đúng.\na 1\nb 2\nc 3\nd 4", true);
+  assert.deepEqual(parsed.options, [
+    { label: "A", text: "1" },
+    { label: "B", text: "2" },
+    { label: "C", text: "3" },
+    { label: "D", text: "4" },
+  ]);
+});
+
+test("OCR retains all choices when only the first lines have punctuation", () => {
+  const parsed = parsePastedMcq("Tính khi\nC  = 2 µF:\nA. 1\nB. 2\nc 3\nD 4", true);
+  assert.equal(parsed.question, "Tính khi\nC  = 2 µF:");
+  assert.deepEqual(parsed.options, [
+    { label: "A", text: "1" },
+    { label: "B", text: "2" },
+    { label: "C", text: "3" },
+    { label: "D", text: "4" },
+  ]);
+});
+
 test("OCR separates multiple choice, true/false and plain answers", () => {
   const multi = parsePastedMcq("Chọn tất cả giá trị đúng.\nA 10 kB\nB 20 kB\nC 30 kB\nD 40 kB", true);
   assert.equal(multi.questionType, "multi_choice");

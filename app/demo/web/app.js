@@ -411,29 +411,28 @@
     // OCR can omit the space after a line-leading choice, e.g. "A.4,17 ms".
     const normalized = String(rawText || "")
       .replace(/\r\n?/g, "\n")
-      .replace(/^([ \t]*[A-D€][.):])(?=\S)/gm, "$1 ")
+      .replace(/^([ \t]*[A-D€][.):])(?=\S)/gim, "$1 ")
       .trim();
     if (!normalized) return null;
 
     // Strip optional leading "Câu 1:" / "Bài 2." prefix cleanly
-    let stripped = normalized.replace(/^(?:câu|bài|question)\s*\d+\s*[:.)\-]\s*/i, "");
+    const stripped = normalized.replace(/^(?:câu|bài|question)\s*\d+\s*[:.)\-]\s*/i, "");
 
     // When scanning slides, prefer one marker per line over e.g. "C." in a formula,
     // without blocking 2x2 grids ("A... B...\nC... D...") or wrapped formula/text lines.
     let lineMarkerRe = null;
     if (fromOcr) {
       const validSequences = ["AB", "ABC", "ABCD", "AB€D"];
-      const punctuatedRe = /^[ \t]*([A-D€])[.):][ \t]*/gm;
-      const punctuatedSeq = Array.from(stripped.matchAll(punctuatedRe), row => row[1]).join("");
-      if (validSequences.includes(punctuatedSeq)) {
-        if (punctuatedSeq === "AB€D") stripped = stripped.replace(/^([ \t]*)€(?=[.):])/m, "$1C");
-        lineMarkerRe = /^[ \t]*([A-D])[.):][ \t]*/gm;
-      } else {
-        const spacedRe = /^[ \t]*([A-D€])(?:[.):][ \t]*|[ \t]+(?!=))/gm;
-        const spacedSeq = Array.from(stripped.matchAll(spacedRe), row => row[1]).join("");
-        if (validSequences.includes(spacedSeq)) {
-          if (spacedSeq === "AB€D") stripped = stripped.replace(/^([ \t]*)€(?=[.): \t])/m, "$1C");
-          lineMarkerRe = /^[ \t]*([A-D])(?:[.):][ \t]*|[ \t]+(?!=))/gm;
+      const punctuatedRe = /^[ \t]*([A-D€])[.):][ \t]*/gim;
+      const mixedRe = /^[ \t]*([A-D€])(?:[.):][ \t]*|[ \t]+(?=[^\s=]))/gim;
+      let lineMarkerCount = 0;
+      // A longer valid sequence can recover unpunctuated choices. On a tie,
+      // prefer punctuated labels so wrapped text is less likely to be split.
+      for (const candidate of [punctuatedRe, mixedRe]) {
+        const sequence = Array.from(stripped.matchAll(candidate), row => row[1].toUpperCase()).join("");
+        if (validSequences.includes(sequence) && sequence.length > lineMarkerCount) {
+          lineMarkerRe = candidate;
+          lineMarkerCount = sequence.length;
         }
       }
     }
@@ -444,7 +443,7 @@
     const allHits = [];
     let m;
     while ((m = markerRe.exec(stripped)) !== null) {
-      const letter = m[1].toUpperCase();
+      const letter = m[1] === "€" ? "C" : m[1].toUpperCase();
       const idxInStr = m.index + m[0].indexOf(m[1]);
       allHits.push({
         letter: letter,
