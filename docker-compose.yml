@@ -1,11 +1,14 @@
-# Hallucination · AI4Industry 2026 | Linux AMD64, NVIDIA L40S or equivalent.
-# This file is self-contained. No checkout, .env, bind mounts or build required.
-name: hallucination-9015
+# AI4Industry Challenge 2026 — L40S Hybrid Production Stack (100% Offline Air-Gap)
+# Target: Linux AMD64, NVIDIA L40S (48 GB VRAM) or equivalent GPU.
+# Run `docker compose pull` for all three images before disconnecting the host. Start offline with `docker compose up -d`.
+# Total inference parameters: 5,157,978,625 (5.158B raw / <= 6.0B cap / < 7.0B limit), 100% Apache-2.0.
+name: ai4i-l40s-hybrid-9015
 
 x-offline: &offline
   HF_HUB_OFFLINE: "1"
   TRANSFORMERS_OFFLINE: "1"
   HF_DATASETS_OFFLINE: "1"
+  VLLM_NO_USAGE_STATS: "1"
   VLLM_DO_NOT_TRACK: "1"
   DO_NOT_TRACK: "1"
   TOKENIZERS_PARALLELISM: "false"
@@ -20,7 +23,7 @@ x-gpu: &gpu
 
 services:
   assets:
-    image: nhatlong12cc/pc-taarag-models:ft-v2-74add1b4-v3@sha256:f80b9dc942d3a5332306d0283ba0d45293ee958e4c22e43ab5950e91ec430290
+    image: ghcr.io/your-username/pc-taarag-models:vn-v4
     platform: linux/amd64
     pull_policy: missing
     network_mode: none
@@ -28,14 +31,14 @@ services:
     read_only: true
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
-    # Docker seeds the empty volumes from this image. Its entrypoint checks
-    # their contents against the checksum list baked outside the volumes.
+    # Docker seeds the empty named volumes from this image. Its entrypoint verifies
+    # every model shard and index-v4 file against /assets.sha256 before inference starts.
     volumes:
-      - models-ft-v2:/models:ro
-      - index-v3:/data/index:ro
+      - models-l40s-vn:/models:ro
+      - index-v4:/data/index:ro
 
   local-llm-server:
-    image: vllm/vllm-openai:v0.34.0@sha256:cf5b2fdd087eb4f6d261736967cc5cde974bd22ff4df50365f8fa419b6b4c484
+    image: ghcr.io/your-username/vllm-openai:l40s-hybrid
     platform: linux/amd64
     pull_policy: missing
     depends_on:
@@ -47,7 +50,7 @@ services:
     networks: [inference]
     security_opt: ["no-new-privileges:true"]
     volumes:
-      - models-ft-v2:/models:ro
+      - models-l40s-vn:/models:ro
     environment: *offline
     command:
       - /models/Qwen3-4B-Instruct-2507-ft-v2
@@ -83,7 +86,7 @@ services:
       retries: 30
 
   web:
-    image: nhatlong12cc/pc-taarag-app:1.0.4-btc-9015@sha256:147013c2e1b131f68ddf986f9bb297a2c46861fcb70fe023683382e6d28e097f
+    image: ghcr.io/your-username/pc-taarag-app:2.0.0-l40s-hybrid
     platform: linux/amd64
     pull_policy: missing
     depends_on:
@@ -99,9 +102,9 @@ services:
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     volumes:
-      - models-ft-v2:/models:ro
-      - index-v3:/data/index:ro
-      - audit:/logs
+      - models-l40s-vn:/models:ro
+      - index-v4:/data/index:ro
+      - audit-l40s:/logs
     environment:
       <<: *offline
       PC_TAARAG_ENV: competition
@@ -109,9 +112,10 @@ services:
       PC_TAARAG_HW_PROFILE: TIER_HIGH
       PC_TAARAG_LLM_ENGINE: vllm
       PC_TAARAG_CONFIG: /app/configs/competition_ft_v2.yaml
+      PC_TAARAG_FIGURES_DIR: /app/assets/figures
       PC_TAARAG_BTC_WEB: "1"
-      PC_TAARAG_DEMO_PROFILE: adaptive_fast_path_off
-      PC_TAARAG_FAST_PATH_RERANK_THRESHOLD: "0.45"
+      PC_TAARAG_DEMO_PROFILE: ${PC_TAARAG_DEMO_PROFILE:-adaptive_fast_path_additive}
+      PC_TAARAG_FAST_PATH_RERANK_THRESHOLD: ${PC_TAARAG_FAST_PATH_RERANK_THRESHOLD:-0.45}
       PARAMETER_MANIFEST: /models/parameter_manifest.json
       LLM_BASE_URL: http://local-llm-server:8000/v1
       SERVED_MODEL_NAME: main-agent
@@ -121,10 +125,11 @@ services:
         - python
         - -c
         - >-
-          import json, sys, urllib.request;
+          import json, os, sys, urllib.request;
           s=json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/demo/status', timeout=5));
+          expected=os.environ.get('PC_TAARAG_DEMO_PROFILE', 'adaptive_fast_path_additive');
           sys.exit(0 if s['real_inference_ready'] and s['offline_locked'] and
-          s['active_profile_id']=='adaptive_fast_path_off' else 1)
+          s['active_profile_id']==expected else 1)
       interval: 15s
       timeout: 8s
       start_period: 3m
@@ -139,6 +144,6 @@ networks:
       com.docker.network.bridge.enable_ip_masquerade: "false"
 
 volumes:
-  models-ft-v2:
-  index-v3:
-  audit:
+  models-l40s-vn:
+  index-v4:
+  audit-l40s:

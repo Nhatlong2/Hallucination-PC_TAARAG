@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hallucination · PC-TAARAG v2.0 L40S — AI4Industry Challenge 2026</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="/assets/styles.css" />
+</head>
+<body>
+  <header class="topbar" role="banner">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">PC</div>
+        <div>
+          <h1 class="brand-title">PC-TAARAG v2.0 · L40S Hybrid</h1>
+          <p class="brand-sub">AI4Industry Challenge 2026 · vLLM BF16 + 16 P0 Tools + 125 Hình SGK</p>
+        </div>
+      </div>
+
+      <div class="telemetry-strip" aria-label="Thông số giám sát tác chiến">
+        <span id="telemetry-offline-pill" class="pill pill-ok">OFFLINE AIR-GAP</span>
+        <span id="telemetry-timer" class="pill pill-outline" title="Đồng hồ thi đấu tối đa 90s/câu">0.0s / 90s</span>
+        <button id="btn-toggle-mascot" type="button" class="btn btn-mascot-toggle is-on" aria-pressed="true" title="Bật/ẩn trợ lý HaUI Mascot góc dưới phải (lưu tự động)">
+          <span class="mascot-toggle-dot" aria-hidden="true"></span>
+          <span id="mascot-toggle-label">Mascot: Bật</span>
+        </button>
+        <button id="btn-open-audit" type="button" class="btn btn-audit" title="Kiểm toán tham số &amp; giấy phép cho Ban Giám Khảo">
+          Params: 5.158B / 7.0B
+        </button>
+      </div>
+    </div>
+
+    <div id="mode-warning-banner" class="banner banner-warn hidden" role="alert"></div>
+  </header>
+
+  <section class="team-bar" aria-label="Thông tin đội thi">
+    <div class="team-bar-inner">
+      <div class="team-identity">
+        <span class="team-badge">Đội thi</span>
+        <strong id="team-name" class="team-name" aria-label="Tên đội thi">Hallucination</strong>
+        <span class="team-meta">Hoàng Minh Sơn (2006) · 100% Apache-2.0 · 1 Tab Tác chiến</span>
+      </div>
+    </div>
+  </section>
+
+  <main class="workspace" id="main-content">
+    <nav class="tabs" role="tablist" aria-label="Chế độ câu hỏi">
+      <button id="tab-btn-choice" class="tab-btn active" role="tab" aria-selected="true" aria-controls="panel-choice" data-tab="choice" type="button">
+        1. Giải đề trắc nghiệm (1 Tab duy nhất)
+      </button>
+    </nav>
+
+    <div class="split-layout">
+      <!-- LEFT COLUMN: QUESTION COMPOSER -->
+      <section class="card composer-card" aria-label="Soạn đề và điều khiển suy luận">
+        <div id="panel-choice" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-choice">
+          <div class="panel-header">
+            <h2>Đề thi &amp; Phương án</h2>
+            <div class="segmented" role="group" aria-label="Thể thức chọn đáp án">
+              <button id="choice-mode-sc" type="button" class="seg-btn active" data-qtype="single_choice" aria-pressed="true" title="Phím tắt Alt+1">
+                Một đáp án
+              </button>
+              <button id="choice-mode-mc" type="button" class="seg-btn" data-qtype="multi_choice" aria-pressed="false" title="Phím tắt Alt+2">
+                Nhiều đáp án
+              </button>
+              <button id="choice-mode-tf" type="button" class="seg-btn" data-qtype="true_false" aria-pressed="false" title="Phím tắt Alt+3">
+                Đúng / Sai
+              </button>
+            </div>
+          </div>
+
+          <div class="quick-paste-box">
+            <label for="quick-paste-input">Dán nhanh cả đề + A/B/C/D (<kbd>Ctrl+V</kbd> tự tách tăng dần A→B→C→D)</label>
+            <textarea id="quick-paste-input" class="input textarea quick-paste-textarea" rows="2" spellcheck="false" placeholder="Dán nguyên khối câu hỏi kèm A. ... B. ... C. ... D. ... vào đây để tự điền tức thì…"></textarea>
+          </div>
+
+          <div class="field-row">
+            <label for="choice-question">Nội dung câu hỏi</label>
+            <span id="negation-warning" class="negation-warning" role="status" hidden>Lưu ý: Câu phủ định / loại trừ</span>
+            <textarea id="choice-question" class="input textarea" rows="4" spellcheck="false" placeholder="Nhập hoặc dán câu hỏi kỹ thuật mạng truyền thông công nghiệp…"></textarea>
+          </div>
+
+          <div class="options-header">
+            <span>Các phương án đáp án (2–4 phương án A–D)</span>
+            <div class="options-controls">
+              <button id="choice-add-opt" type="button" class="btn btn-ghost btn-xs">+ Thêm phương án</button>
+              <button id="choice-rem-opt" type="button" class="btn btn-ghost btn-xs">− Bớt phương án</button>
+            </div>
+          </div>
+          <div id="choice-options-list" class="options-list"></div>
+        </div>
+
+        <div id="form-error-box" class="banner banner-error hidden" role="alert"></div>
+
+        <div class="action-bar">
+          <button id="btn-run-ai" type="button" class="btn btn-primary btn-lg">
+            Chạy PC-TAARAG
+          </button>
+          <button id="btn-clear-form" type="button" class="btn btn-ghost">
+            Câu mới trống
+          </button>
+          <button id="btn-stop-inference" type="button" class="btn btn-ghost" disabled>
+            Dừng suy luận
+          </button>
+        </div>
+        <p class="shortcut-note">
+          Phím tắt: <kbd>Ctrl</kbd>+<kbd>Enter</kbd> chạy · <kbd>Alt+1</kbd> 1 đáp án · <kbd>Alt+2</kbd> Nhiều đáp án · <kbd>Alt+3</kbd> Đúng/Sai · <kbd>Esc</kbd> đóng hộp thoại phóng to.
+        </p>
+      </section>
+
+      <!-- RIGHT COLUMN: PREDICTED ANSWER, FIGURES & REFERENCE EVIDENCE -->
+      <section id="result-card" class="card result-card" aria-label="Dự đoán đáp án và nội dung tham chiếu" aria-live="polite">
+        <div class="result-top">
+          <h2 id="result-heading">Kết quả Hallucination</h2>
+          <span id="run-status-pill" class="pill pill-neutral">Chưa chạy</span>
+        </div>
+
+        <div id="result-error-box" class="banner banner-error hidden" role="alert"></div>
+
+        <div id="answer-hero" class="answer-hero answer-empty">
+          <div class="answer-hero-label">Đáp án dự đoán</div>
+          <div id="answer-hero-value" class="answer-hero-value">—</div>
+          <div id="answer-hero-details" class="answer-hero-details">Dán nhanh hoặc nhập câu hỏi và các phương án, sau đó bấm <strong>Chạy PC-TAARAG</strong>.</div>
+        </div>
+
+        <div class="metrics-strip">
+          <div class="metric-item">
+            <span class="metric-label">Fallback</span>
+            <strong id="meta-fallback">Chưa ghi nhận</strong>
+          </div>
+          <div class="metric-item">
+            <span class="metric-label">Thời gian suy luận thực</span>
+            <strong id="meta-latency">Chưa ghi nhận</strong>
+          </div>
+          <div class="metric-item">
+            <span class="metric-label">Nhánh định tuyến / MC</span>
+            <strong id="meta-run-route">Chưa ghi nhận</strong>
+          </div>
+        </div>
+
+        <div class="reference-section" aria-label="Nội dung tham chiếu để dự đoán">
+          <h3 class="reference-section-title">Nội dung tham chiếu &amp; Hình vẽ SGK</h3>
+
+          <div class="reference-stack">
+            <div id="rationale-card" class="subcard rationale-subcard">
+              <div class="subcard-title">Giải thích ngắn có bằng chứng</div>
+              <p id="meta-rationale" class="rationale-text">Chưa ghi nhận</p>
+            </div>
+
+            <div id="figures-card" class="subcard figures-subcard hidden">
+              <div class="subcard-title">Hình vẽ SGK tham chiếu (bấm để phóng to trong cùng tab)</div>
+              <div id="figures-container" class="figures-grid"></div>
+            </div>
+
+            <div id="tools-card" class="subcard tools-subcard tools-empty">
+              <div class="subcard-head">
+                <div class="subcard-title">Công cụ xác định 0B thực thi</div>
+              </div>
+              <div id="tools-container" class="list-container">
+                <p class="empty-note">Chưa ghi nhận công cụ nghiệp vụ nào được gọi cho lượt này.</p>
+              </div>
+            </div>
+
+            <div id="citations-card" class="subcard citations-subcard">
+              <div class="subcard-title">Trích dẫn bằng chứng giáo trình</div>
+              <div id="citations-container" class="list-container">
+                <p class="empty-note">Chưa ghi nhận trích dẫn bằng chứng cho lượt này.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="previous-result-box" class="subcard previous-box hidden">
+          <div class="subcard-title">Lượt dự đoán trước đó (đối chiếu nhanh)</div>
+          <div id="previous-result-content" class="previous-content"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- 0B CHIBI HAUI MASCOT ASSISTANT (Static Local WebP, Strict CSP, Zero Pointer Block) -->
+  <aside id="mascot-dock" class="mascot-dock mascot-idle" aria-live="polite" aria-label="Trợ lý HaUI Mascot">
+    <div id="mascot-bubble" class="mascot-bubble" title="Sẵn sàng! Ctrl+Enter để giải">
+      <span class="mascot-dot" aria-hidden="true"></span>
+      <span id="mascot-bubble-text" class="mascot-bubble-text">Sẵn sàng! Ctrl+Enter để giải</span>
+    </div>
+    <img id="mascot-sprite" class="mascot-sprite" src="/assets/mascot/idle.webp" alt="HaUI Mascot — idle" width="120" height="147" decoding="async" draggable="false" />
+  </aside>
+
+  <!-- IN-TAB FIGURE ZOOM MODAL (Zero new tabs, 75%-300% zoom) -->
+  <div id="figure-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="figure-modal-title">
+    <div class="modal-box modal-figure">
+      <div class="modal-header">
+        <div>
+          <strong id="figure-modal-title">Hình vẽ giáo trình</strong>
+          <span id="figure-modal-sub" class="modal-sub"></span>
+        </div>
+        <div class="modal-controls">
+          <button id="fig-zoom-out" type="button" class="btn btn-ghost btn-xs">−</button>
+          <button id="fig-zoom-reset" type="button" class="btn btn-ghost btn-xs">100%</button>
+          <button id="fig-zoom-in" type="button" class="btn btn-ghost btn-xs">+</button>
+          <button id="fig-modal-close" type="button" class="btn btn-ghost btn-xs">Đóng (Esc)</button>
+        </div>
+      </div>
+      <div class="figure-stage">
+        <img id="figure-modal-img" class="figure-modal-img" alt="Hình vẽ giáo trình Hoàng Minh Sơn 2006" />
+      </div>
+    </div>
+  </div>
+
+  <!-- IN-TAB JUDGE AUDIT MODAL (5.158B / 7.0B & 100% Apache-2.0) -->
+  <div id="audit-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="audit-modal-title">
+    <div class="modal-box modal-audit">
+      <div class="modal-header">
+        <strong id="audit-modal-title">Kiểm toán Tham số &amp; Giấy phép (AI4Industry 2026)</strong>
+        <button id="audit-modal-close" type="button" class="btn btn-ghost btn-xs">Đóng (Esc)</button>
+      </div>
+      <div id="audit-modal-body" class="audit-body">
+        <p class="empty-note">Đang tải dữ liệu kiểm toán…</p>
+      </div>
+    </div>
+  </div>
+
+  <script src="/assets/app.js" defer></script>
+</body>
+</html>

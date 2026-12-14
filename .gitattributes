@@ -1,5 +1,0 @@
-*.sh text eol=lf
-
-# Keep checksummed release inputs byte-for-byte on checkout.
-data/** -text
-frozen_models/** -text

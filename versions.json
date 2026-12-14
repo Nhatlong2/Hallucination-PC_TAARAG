@@ -1,0 +1,133 @@
+{
+  "figures_count": 125,
+  "bundle_version": "2.0.0-l40s-hybrid",
+  "p0_tools_count": 16,
+  "target_hardware": "Linux AMD64, NVIDIA L40S (48 GB VRAM)",
+  "index_version": "idx-hms2006-hybrid-l40s-v4",
+  "images": {
+    "app": "ai4i-hybrid/pc-taarag-app:2.0.0-l40s-hybrid",
+    "vllm": "vllm/vllm-openai:v0.34.0",
+    "models": "ai4i-hybrid/pc-taarag-models:ft-v2-vn-v4"
+  },
+  "license": "100% Apache-2.0",
+  "total_params_billions": 5.158,
+  "total_params_raw": 5157978625,
+  "app_image_digest": "sha256:dd070a689c9a7001718e072afd9c549ebea1bfabd96ce6e974e9fba594735198",
+  "app_archive_sha256": "be908dd6be85a92f78dd99bd73d8399294cface431de63df12ac17faea0540bc",
+  "app_archive_bytes": 3299429888,
+  "mascot_count": 5,
+  "release_tag": "v2.0.0-l40s-hybrid",
+  "release_status": "final",
+  "default_profile": "adaptive_fast_path_additive",
+  "changes": {
+    "p0_fixes": 10,
+    "red_team_fixes": 24,
+    "group_a": [
+      "A1",
+      "A2",
+      "A3",
+      "A4"
+    ],
+    "blind_41_upgrades": {
+      "C1": "Fast-path routing for weak multi-choice evidence, multipart questions and bit stuffing",
+      "C2": "Input and calculation checks for five P0 tools",
+      "C3": "Time-unit normalization and answer-label checks in decision fusion",
+      "C4": "Prompt instructions and RS-422 tool selection"
+    },
+    "ui_ux_polish": {
+      "scope": "app/demo/web/{index.html,styles.css,app.js} only (zero changes to app/src/ inference source, models/, or data/index/)",
+      "items": [
+        "Multi-line auto-grow option textareas (rows=2..8, zero inline style) with spellcheck=false",
+        "Enlarged SGK figure preview (max-height: 240px, object-fit: contain) preserving FigureModal zoom",
+        "Raw Markdown ** stripping in evidence excerpts via safe textContent (0 innerHTML)",
+        "Sticky compact header, slim empty 0B tools bar, and 1920x1080 Mascot bubble clearance",
+        "Harmonized Industrial Slate / Soft Cobalt / Emerald CSS variable palette & adaptive_fast_path_additive client default"
+      ],
+      "ui_tests_passed": "18/18",
+      "applied_at_utc": "2026-12-14T02:36:35Z"
+    }
+  },
+  "pytest": {
+    "passed": 570,
+    "total": 570,
+    "stage": "post_upgrade",
+    "packaging_rerun": {
+      "passed": 540,
+      "selected": 540,
+      "excluded_cpu_retrieval": 30
+    }
+  },
+  "gpu_verification": {
+    "stage": "post_upgrade",
+    "device": "NVIDIA L4",
+    "golden_core": {
+      "profile": "adaptive_fast_path_off",
+      "correct": 212,
+      "total": 219,
+      "exact_match_pct": 96.8,
+      "report": "post_upgrade_golden_20261213_184927/ab_report.json",
+      "report_sha256": "57fdd8a21f59320cfc9087403ca94adc72f8988cc13e4a694b6bf016515a757d"
+    },
+    "qa_d": {
+      "profile": "adaptive_fast_path_off",
+      "correct": 16,
+      "total": 20,
+      "exact_match_pct": 80,
+      "report": "post_upgrade_qad_20261213_191348/ab_report.json",
+      "report_sha256": "57d3d4ad841356b5b2281ab43a5a889ddfc84cbb25e9760bf12d311502ce0000"
+    },
+    "v4": {
+      "profile": "adaptive_fast_path_additive",
+      "correct": 83,
+      "total": 100,
+      "exact_match_pct": 83,
+      "macro_f1": 0.8909,
+      "baseline": {
+        "profile": "adaptive_fast_path_off",
+        "correct": 80,
+        "total": 100,
+        "exact_match_pct": 80,
+        "macro_f1": 0.8671
+      },
+      "report": "post_upgrade_v4_ab_20261213_235144/ab_report.json",
+      "report_sha256": "4387d2966476b6582a03bac811f6afabf5592ea10ef99aa9eddd96ad0cc5fa00"
+    },
+    "verdict": "SWITCH_DEFAULT_TO_ADAPTIVE_FAST_PATH_ADDITIVE"
+  },
+  "offline_verification": {
+    "build_network": "none",
+    "test_network": "none",
+    "air_gap_b": "PASS",
+    "air_gap_c": "PASS",
+    "verify_no_egress_exit_code": 0,
+    "offline_smoke_test": {
+      "stage": "OFF-S1",
+      "mode": "UNIT_SMOKE_MOCK",
+      "passed": 5,
+      "total": 5,
+      "exit_code": 0
+    },
+    "cpu_web": {
+      "primary_endpoints_http_200": 8,
+      "primary_endpoints_total": 8,
+      "additional_http_200": [
+        "/health",
+        "/assets/app.js",
+        "/assets/styles.css",
+        "/api/demo/status"
+      ],
+      "path_traversal_http_status": 400,
+      "path_traversal_cases": 4,
+      "audit_status": "PASS",
+      "active_profile_id": "adaptive_fast_path_additive",
+      "csp_default_src": "'self'",
+      "cdn_count": 0,
+      "inner_html_count": 0,
+      "llm_backend_started": false,
+      "preflight_passed": true,
+      "offline_locked": true,
+      "source_files_and_assets_sha256_matched": 216
+    }
+  },
+  "packaged_at_utc": "2026-12-14T02:36:35Z"
+}
