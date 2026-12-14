@@ -1,7 +1,7 @@
-# AI4Industry Challenge 2026 — L40S Hybrid Production Stack (100% Offline Air-Gap)
-# Target: Linux AMD64, NVIDIA L40S (48 GB VRAM) or equivalent GPU.
-# Run `docker compose pull` for all three images before disconnecting the host. Start offline with `docker compose up -d`.
-# Total inference parameters: 5,157,978,625 (5.158B raw / <= 6.0B cap / < 7.0B limit), 100% Apache-2.0.
+# PC-TAARAG L40S Hybrid with browser OCR for Linux AMD64.
+# Web image source revision 0d682f4b87794273031d0b047f0c6033cf1200df
+# First start with internet access: docker compose up -d
+# Wait for the web service to be healthy, then open http://localhost:9015/
 name: ai4i-l40s-hybrid-9015
 
 x-offline: &offline
@@ -23,7 +23,7 @@ x-gpu: &gpu
 
 services:
   assets:
-    image: ghcr.io/your-username/pc-taarag-models:vn-v4
+    image: nhatlong12cc/pc-taarag-models:ft-v2-vn-v4@sha256:1927a55e9e43fd8273a7731b108838cbc31481a844b017ddaef250077adc89df
     platform: linux/amd64
     pull_policy: missing
     network_mode: none
@@ -38,7 +38,7 @@ services:
       - index-v4:/data/index:ro
 
   local-llm-server:
-    image: ghcr.io/your-username/vllm-openai:l40s-hybrid
+    image: vllm/vllm-openai:v0.34.0@sha256:cf5b2fdd087eb4f6d261736967cc5cde974bd22ff4df50365f8fa419b6b4c484
     platform: linux/amd64
     pull_policy: missing
     depends_on:
@@ -86,7 +86,7 @@ services:
       retries: 30
 
   web:
-    image: ghcr.io/your-username/pc-taarag-app:2.0.0-l40s-hybrid
+    image: nhatlong12cc/pc-taarag-app:2.0.1-l40s-hybrid-ocr@sha256:d311da7c99a47eaf56d4775c9b801fff8a06e55c1d9d8931438ed6b98c63d215
     platform: linux/amd64
     pull_policy: missing
     depends_on:
