@@ -411,27 +411,36 @@
     // OCR can omit the space after a line-leading choice, e.g. "A.4,17 ms".
     const normalized = String(rawText || "")
       .replace(/\r\n?/g, "\n")
-      .replace(/^([ \t]*[A-D][.):])(?=\S)/gm, "$1 ")
+      .replace(/^([ \t]*[A-D€][.):])(?=\S)/gm, "$1 ")
       .trim();
     if (!normalized) return null;
 
     // Strip optional leading "Câu 1:" / "Bài 2." prefix cleanly
     let stripped = normalized.replace(/^(?:câu|bài|question)\s*\d+\s*[:.)\-]\s*/i, "");
 
-    // When scanning slides, prefer one marker per line over e.g. "C." in a formula.
-    let lineMarkers = false;
+    // When scanning slides, prefer one marker per line over e.g. "C." in a formula,
+    // without blocking 2x2 grids ("A... B...\nC... D...") or wrapped formula/text lines.
+    let lineMarkerRe = null;
     if (fromOcr) {
-      const rows = Array.from(stripped.matchAll(/^[ \t]*([A-D€])(?:[.):][ \t]*|[ \t]+)/gim));
-      const sequence = rows.map(row => row[1].toUpperCase()).join("");
-      if (sequence === "AB€D") stripped = stripped.replace(/^([ \t]*)€(?=[.):])/m, "$1C");
-      lineMarkers = ["AB", "ABC", "ABCD", "AB€D"].includes(sequence);
-      if (!lineMarkers && rows.length >= 2) return null;
+      const validSequences = ["AB", "ABC", "ABCD", "AB€D"];
+      const punctuatedRe = /^[ \t]*([A-D€])[.):][ \t]*/gm;
+      const punctuatedSeq = Array.from(stripped.matchAll(punctuatedRe), row => row[1]).join("");
+      if (validSequences.includes(punctuatedSeq)) {
+        if (punctuatedSeq === "AB€D") stripped = stripped.replace(/^([ \t]*)€(?=[.):])/m, "$1C");
+        lineMarkerRe = /^[ \t]*([A-D])[.):][ \t]*/gm;
+      } else {
+        const spacedRe = /^[ \t]*([A-D€])(?:[.):][ \t]*|[ \t]+(?!=))/gm;
+        const spacedSeq = Array.from(stripped.matchAll(spacedRe), row => row[1]).join("");
+        if (validSequences.includes(spacedSeq)) {
+          if (spacedSeq === "AB€D") stripped = stripped.replace(/^([ \t]*)€(?=[.): \t])/m, "$1C");
+          lineMarkerRe = /^[ \t]*([A-D])(?:[.):][ \t]*|[ \t]+(?!=))/gm;
+        }
+      }
     }
 
     // Match candidate option markers at start-of-line or preceded by whitespace
-    const markerRe = lineMarkers
-      ? /^[ \t]*([A-D])(?:[.):][ \t]*|[ \t]+)/gim
-      : /(?:^|[\n\r]|\s{2,}|\s)([A-Da-d])\s*([.):])\s+/g;
+    const markerRe =
+      lineMarkerRe || /(?:^|[\n\r]|\s{2,}|\s)([A-Da-d])\s*([.):])\s+/g;
     const allHits = [];
     let m;
     while ((m = markerRe.exec(stripped)) !== null) {
@@ -488,12 +497,12 @@
     let detectedType = null;
     if (
       parsedOptions.length === 2 &&
-      /^(?:đúng|true)$/i.test(parsedOptions[0].text) &&
-      /^(?:sai|false)$/i.test(parsedOptions[1].text)
+      /^(?:đúng|true)[.!?]?$/i.test(parsedOptions[0].text) &&
+      /^(?:sai|false)[.!?]?$/i.test(parsedOptions[1].text)
     ) {
       detectedType = "true_false";
     } else if (
-      /(?:chọn\s+(?:tất\s+cả|nhiều|các)\s+(?:đáp\s+án|phương\s+án|phát\s+biểu)|những\s+(?:phát\s+biểu|nhận\s+định|ý)\s+nào|nhiều\s+đáp\s+án)/i.test(
+      /(?:chọn\s+(?:tất\s+cả|nhiều|các)\s+(?:đáp\s+án|phương\s+án|phát\s+biểu)|(?:những|các)\s+(?:phát\s+biểu|nhận\s+định|ý|đáp\s+án|phương\s+án)\s+nào|nhiều\s+đáp\s+án)/i.test(
         stem
       )
     ) {

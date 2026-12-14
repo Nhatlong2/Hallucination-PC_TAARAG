@@ -33,7 +33,9 @@ test("OCR keeps the same source through close, refresh, delayed video and retry"
     requestVideoFrameCallback(fn) { nextFrame = fn; return 1; },
     cancelVideoFrameCallback() { nextFrame = null; },
   };
+  const appended = [];
   global.document = Object.assign(new EventTarget(), {
+    body: { appendChild(node) { appended.push(node); return node; } },
     getElementById: get,
     createElement: name => name === "video" ? player : get("snapshot"),
   });
@@ -44,6 +46,8 @@ test("OCR keeps the same source through close, refresh, delayed video and retry"
     mediaDevices: { async getDisplayMedia() { requests++; return source; } },
   } });
   await import("../app/demo/web/ocr/ocr.js");
+  assert.equal(appended.includes(player), true);
+  assert.equal(player.className, "ocr-player");
   const picker = get("ocr-crop");
   const deliver = async (time = performance.now()) => {
     nextFrame(performance.now(), { presentationTime: time });
@@ -65,6 +69,14 @@ test("OCR keeps the same source through close, refresh, delayed video and retry"
   click("ocr-refresh");
   await deliver();
   assert.equal(get("ocr-frame").width, 1024);
+  click("ocr-close");
+
+  // Static/frozen shared tab: no new rVFC arrives, fallback uses live decoded frame.
+  player.videoWidth = 1280;
+  click("btn-enable-ocr");
+  await new Promise(resolve => setTimeout(resolve, 550));
+  assert.equal(picker.open, true);
+  assert.equal(get("ocr-frame").width, 1280);
   click("ocr-close");
 
   track.muted = true;

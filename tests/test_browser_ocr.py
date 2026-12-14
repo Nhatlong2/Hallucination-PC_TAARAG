@@ -120,3 +120,74 @@ def test_audit_includes_vietnamese_ocr_once(
     assert audit["passed"] and audit["total_params_exact"] == 5_158_396_939
     assert [m["params_exact"] for m in audit["models"]] == [5_157_978_625, 418_314]
     assert server._read_manifest_param_summary(manifest)["verified_raw_parameters"] == 5_158_396_939
+
+
+def test_competition_web_allows_active_profile_and_blocks_others(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PC_TAARAG_BTC_WEB", "1")
+    status = Mock()
+    status.get_status.return_value = {"offline_locked": True}
+    service = Mock()
+    service.run_id = "test-run"
+    service.predict_with_trace_id.return_value = (
+        200,
+        {"question_id": "q-1", "answer": "A"},
+        "trace-1",
+    )
+    router = Mock()
+    router.active_profile_id = "adaptive_fast_path_additive"
+    router.prepare_request.return_value = "adaptive_fast_path_additive"
+    router.bind_trace_id.return_value = "adaptive_fast_path_additive"
+
+    with server.make_demo_server(
+        service=service,
+        status_provider=status,
+        host="127.0.0.1",
+        port=0,
+        manifest_path=tmp_path / "manifest.json",
+        pipeline_router=router,
+    ) as web:
+        thread = Thread(target=web.serve_forever, args=(0.02,), daemon=True)
+        thread.start()
+        try:
+            body = json.dumps(
+                {
+                    "question_id": "q-1",
+                    "question_text": "RS-485 dùng tín hiệu gì?",
+                    "question_type": "single_choice",
+                    "options": {"A": "Vi sai", "B": "Đơn cực"},
+                }
+            )
+            for headers, expected_status in (
+                ({"Content-Type": "application/json", "X-PC-TAARAG-Profile-Id": "adaptive_fast_path_additive"}, 200),
+                ({"Content-Type": "application/json", "X-PC-TAARAG-Profile-Id": "ADAPTIVE_FAST_PATH_ADDITIVE"}, 200),
+                ({"Content-Type": "application/json"}, 200),
+                ({"Content-Type": "application/json", "X-PC-TAARAG-Profile-Id": "adaptive_fast_path_off"}, 403),
+            ):
+                conn = HTTPConnection("127.0.0.1", web.server_port, timeout=5)
+                try:
+                    conn.request("POST", "/predict", body=body, headers=headers)
+                    resp = conn.getresponse()
+                    resp.read()
+                    assert resp.status == expected_status
+                finally:
+                    conn.close()
+
+            conn = HTTPConnection("127.0.0.1", web.server_port, timeout=5)
+            try:
+                conn.request(
+                    "POST",
+                    "/api/demo/config",
+                    body=json.dumps({"profile_id": "adaptive_fast_path_off"}),
+                    headers={"Content-Type": "application/json"},
+                )
+                resp = conn.getresponse()
+                resp.read()
+                assert resp.status == 403
+            finally:
+                conn.close()
+        finally:
+            web.shutdown()
+            thread.join(timeout=2)

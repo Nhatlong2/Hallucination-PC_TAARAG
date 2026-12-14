@@ -9,6 +9,11 @@ const snapshot = document.createElement("canvas");
 const player = document.createElement("video");
 player.muted = true;
 player.playsInline = true;
+player.className = "ocr-player";
+player.tabIndex = -1;
+player.setAttribute?.("aria-hidden", "true");
+document.body?.appendChild?.(player);
+const STATIC_FRAME_FALLBACK_MS = 450;
 const scanButton = get("btn-enable-ocr");
 const refreshButton = get("ocr-refresh");
 const initialTitle = scanButton.title;
@@ -90,14 +95,26 @@ function present(source, width, height, fromTab = false) {
 async function captureFrame(source, signal) {
   const track = source.getVideoTracks()[0];
   const requestedAt = performance.now();
-  let timer, callback;
+  let timer, staticTimer, callback;
   try {
     await new Promise((resolve, reject) => {
       signal.addEventListener("abort", () => reject(signal.reason), { once: true });
       timer = setTimeout(() => reject(new Error("Chưa có khung hình mới.")), 5000);
+      function armStaticFallback() {
+        if (staticTimer !== undefined) return;
+        staticTimer = setTimeout(() => {
+          staticTimer = undefined;
+          if (!track.muted && track.readyState === "live" && !player.paused &&
+              player.srcObject === source && player.readyState >= 2 &&
+              player.videoWidth > 0 && player.videoHeight > 0) {
+            resolve();
+          }
+        }, STATIC_FRAME_FALLBACK_MS);
+      }
       function onFrame(now, metadata) {
         // The compositor may still have a frame queued from before the click.
         if (track.muted || (metadata.captureTime ?? metadata.presentationTime) < requestedAt) {
+          armStaticFallback();
           callback = player.requestVideoFrameCallback(onFrame);
           return;
         }
@@ -111,6 +128,7 @@ async function captureFrame(source, signal) {
           player.addEventListener("timeupdate", resolve, { once: true, signal });
         }
         if (player.paused) player.play().catch(reject);
+        armStaticFallback();
       }
       if (track.muted) track.addEventListener("unmute", start, { once: true, signal });
       else start();
@@ -122,6 +140,7 @@ async function captureFrame(source, signal) {
     present(player, player.videoWidth, player.videoHeight, true);
   } finally {
     clearTimeout(timer);
+    clearTimeout(staticTimer);
     if (callback !== undefined) player.cancelVideoFrameCallback(callback);
   }
 }

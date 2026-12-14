@@ -888,12 +888,12 @@ def _make_demo_handler(
         def do_POST(self) -> None:  # noqa: N802
             path = urllib.parse.urlsplit(self.path).path
             if shared_web:
-                requested = self.headers.get("X-PC-TAARAG-Profile-Id", "").strip()
+                requested = self.headers.get("X-PC-TAARAG-Profile-Id", "").strip().lower()
                 fixed_profile = (
                     pipeline_router.active_profile_id
                     if pipeline_router is not None
                     else DEFAULT_DEMO_PIPELINE_PROFILE_ID
-                )
+                ).strip().lower()
                 if path == "/api/demo/config" or (requested and requested != fixed_profile):
                     self.close_connection = True
                     self._send_json(HTTPStatus.FORBIDDEN, {"error": "Fixed competition profile"})

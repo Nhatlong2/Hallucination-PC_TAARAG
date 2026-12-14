@@ -15,10 +15,49 @@ test("OCR keeps formula letters in the stem, decimal commas and wrapped choices"
   assert.deepEqual(parsed.options.map(o => o.text), ["4,17 ms", "2 ms", "7 ms", "8 ms"]);
 });
 
+test("OCR handles 2x2 grids, wrapped formula/text lines and space-delimited euro C", () => {
+  const grid = parsePastedMcq("Tốc độ RS-485 tối đa?\nA. 1 Mbps   B. 10 Mbps\nC. 100 Mbps   D. 1 Gbps", true);
+  assert.equal(grid.questionType, "single_choice");
+  assert.deepEqual(grid.options.map(o => o.text), ["1 Mbps", "10 Mbps", "100 Mbps", "1 Gbps"]);
+
+  const wrappedFormula = parsePastedMcq(
+    "Tính hằng số thời gian khi\nC = 2 µF nối tiếp với R = 10 kΩ:\nA. 20 ms\nB. 10 ms\nC. 5 ms\nD. 2 ms",
+    true
+  );
+  assert.equal(wrappedFormula.question, "Tính hằng số thời gian khi\nC = 2 µF nối tiếp với R = 10 kΩ:");
+  assert.deepEqual(wrappedFormula.options.map(o => o.text), ["20 ms", "10 ms", "5 ms", "2 ms"]);
+
+  const wrappedText = parsePastedMcq(
+    "Chọn phát biểu đúng:\nA. Giao thức truyền theo tốc độ\nc bằng tốc độ ánh sáng\nB. Không đồng bộ\nC. Chỉ dùng cáp đồng\nD. Không kiểm lỗi",
+    true
+  );
+  assert.equal(wrappedText.options[0].text, "Giao thức truyền theo tốc độ c bằng tốc độ ánh sáng");
+
+  const wrappedStemA = parsePastedMcq(
+    "Cho hai nút mạng:\nA và B nối song song với tải.\nA. 10 m\nB. 20 m\nC. 30 m\nD. 40 m",
+    true
+  );
+  assert.equal(wrappedStemA.options.length, 4);
+
+  const euroSpaced = parsePastedMcq("Tốc độ truyền:\nA. 10 kB\nB. 20 kB\n€ 30 kB\nD. 40 kB", true);
+  assert.deepEqual(euroSpaced.options.map(o => o.label + ":" + o.text), [
+    "A:10 kB", "B:20 kB", "C:30 kB", "D:40 kB"
+  ]);
+});
+
 test("OCR separates multiple choice, true/false and plain answers", () => {
   const multi = parsePastedMcq("Chọn tất cả giá trị đúng.\nA 10 kB\nB 20 kB\nC 30 kB\nD 40 kB", true);
   assert.equal(multi.questionType, "multi_choice");
+  assert.equal(
+    parsePastedMcq("Các phát biểu nào sau đây đúng về Modbus?\nA. 1\nB. 2\nC. 3\nD. 4", true).questionType,
+    "multi_choice"
+  );
+  assert.equal(
+    parsePastedMcq("Phát biểu nào sau đây đúng về Modbus?\nA. 1\nB. 2\nC. 3\nD. 4", true).questionType,
+    "single_choice"
+  );
   assert.equal(parsePastedMcq("Đúng hay sai?\nA. Đúng\nB. Sai", true).questionType, "true_false");
+  assert.equal(parsePastedMcq("Giao thức CAN dùng CSMA/CR:\nA. Đúng.\nB. Sai.", true).questionType, "true_false");
   assert.equal(parsePastedMcq("Giá trị? A. 1 B. 2 C. 3 D. 4", true).questionType, "single_choice");
   assert.equal(parsePastedMcq("Giá trị? A. 1 B. 2").questionType, null);
 });

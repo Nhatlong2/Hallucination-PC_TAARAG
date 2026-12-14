@@ -566,6 +566,14 @@ summary:focus-visible {
 #ocr-linked { color: var(--success-ink); }
 #ocr-linked::before { content: "● "; color: var(--success); }
 .ocr-controls [hidden], #ocr-crop [hidden] { display: none; }
+.ocr-player {
+  position: fixed;
+  inset: 0 auto auto 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0.001;
+  pointer-events: none;
+}
 #ocr-status[data-kind="ok"] { color: var(--success-ink); }
 #ocr-status[data-kind="error"], #ocr-info[data-kind="error"] { color: var(--danger); }
 #ocr-stop, #ocr-stop-crop { color: var(--danger); border-color: #efbdbd; }
