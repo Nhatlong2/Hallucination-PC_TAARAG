@@ -1,6 +1,6 @@
 # PC-TAARAG v2.0 • L40S Hybrid
 
-**Đội Hallucination** · AI4Industry Challenge 2026 · Image web `2.0.1-l40s-hybrid-ocr`
+**Đội Hallucination** · AI4Industry Challenge 2026 · Image web `2.0.2-l40s-hybrid-ocr`
 
 Hệ thống chạy trên Linux AMD64 với một NVIDIA L40S 48 GB, Docker Compose v2 và NVIDIA Container Toolkit. Ba image cung cấp ứng dụng web, mô hình kèm chỉ mục và máy chủ vLLM BF16.
 
@@ -10,7 +10,7 @@ Hệ thống chạy trên Linux AMD64 với một NVIDIA L40S 48 GB, Docker Comp
 | Giấy phép mô hình | 100% Apache-2.0 |
 | Chế độ vận hành | Air-Gap Offline |
 | Công cụ và học liệu | 16 P0 Tools · 125 hình SGK PNG |
-| Kiểm thử OCR | 9 pytest, 5 kiểm thử JavaScript |
+| Kiểm thử OCR | 10 pytest, 8 kiểm thử JavaScript |
 | Golden Core | 96.80% (212/219) |
 | QA-D | 80.00% (16/20) |
 | V4 | 83.00% (83/100) · Macro F1 0.8909 |

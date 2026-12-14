@@ -1,5 +1,5 @@
 # PC-TAARAG L40S Hybrid with browser OCR for Linux AMD64.
-# Web image source revision 0d682f4b87794273031d0b047f0c6033cf1200df
+# Web image source revision fb93a7f16f418f69e8e93e0e7f29cb63ef28554b
 # First start with internet access: docker compose up -d
 # Wait for the web service to be healthy, then open http://localhost:9015/
 name: ai4i-l40s-hybrid-9015
@@ -86,7 +86,7 @@ services:
       retries: 30
 
   web:
-    image: nhatlong12cc/pc-taarag-app:2.0.1-l40s-hybrid-ocr@sha256:d311da7c99a47eaf56d4775c9b801fff8a06e55c1d9d8931438ed6b98c63d215
+    image: nhatlong12cc/pc-taarag-app:2.0.2-l40s-hybrid-ocr@sha256:04dc9732f7f7c66431977b5a6e9c5b9eb5504b964553cae587ff58eb13931754
     platform: linux/amd64
     pull_policy: missing
     depends_on:
