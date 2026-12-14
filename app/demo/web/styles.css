@@ -533,6 +533,75 @@ summary:focus-visible {
   margin-top: 0.5rem;
 }
 
+.scan-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: inherit;
+}
+
+.btn-ocr {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.btn-ocr:hover:not(:disabled) {
+  color: var(--accent-hover);
+  border-color: var(--accent);
+}
+
+.quick-paste-heading, .ocr-controls, .ocr-toolbar {
+  display: flex;
+  gap: .6rem;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.ocr-controls, #ocr-info, #ocr-correction {
+  font-size: .9rem;
+  color: #475569;
+}
+.ocr-controls { margin-top: .62rem; }
+.ocr-controls span, #ocr-info { flex: 1 1 13rem; }
+#ocr-linked { color: var(--success-ink); }
+#ocr-linked::before { content: "● "; color: var(--success); }
+.ocr-controls [hidden], #ocr-crop [hidden] { display: none; }
+#ocr-status[data-kind="ok"] { color: var(--success-ink); }
+#ocr-status[data-kind="error"], #ocr-info[data-kind="error"] { color: var(--danger); }
+#ocr-stop, #ocr-stop-crop { color: var(--danger); border-color: #efbdbd; }
+#btn-enable-ocr.sharing { background: var(--success-soft); color: var(--success-ink); border-color: var(--success-border); }
+#ocr-crop {
+  width: fit-content;
+  max-width: 97vw;
+  max-height: 96vh;
+  padding: 0;
+  overflow: auto;
+  color: var(--ink);
+  background: var(--surface);
+  border: 0;
+  border-radius: var(--radius);
+  box-shadow: 0 18px 70px #0b203766;
+}
+#ocr-crop::backdrop { background: rgba(9, 22, 43, .76); }
+.ocr-toolbar { padding: .85rem 1rem; }
+.ocr-surface { display: grid; place-items: center; background: #161f2f; }
+#ocr-frame {
+  display: block;
+  max-width: 94vw;
+  max-height: 68vh;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+#ocr-crop.reading #ocr-frame { cursor: progress; }
+#ocr-crop.reviewing #ocr-frame { max-height: 31vh; }
+#ocr-correction { padding: 0 1rem 1rem; }
+#ocr-correction textarea { display: block; width: 100%; margin: .6rem 0; }
+@media (max-width: 730px) {
+  .ocr-toolbar { padding: .7rem; }
+  #ocr-frame { max-height: 55vh; }
+}
+
 /* Right Column: Predicted Answer & Reference Content */
 .answer-hero {
   border-radius: 10px;

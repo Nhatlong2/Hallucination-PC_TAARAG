@@ -407,15 +407,31 @@
   }
 
   // ---------------- Monotonic Quick-Paste MCQ Parser (Ctrl+V) ----------------
-  function parsePastedMcq(rawText) {
-    const normalized = String(rawText || "").replace(/\r\n?/g, "\n").trim();
+  function parsePastedMcq(rawText, fromOcr = false) {
+    // OCR can omit the space after a line-leading choice, e.g. "A.4,17 ms".
+    const normalized = String(rawText || "")
+      .replace(/\r\n?/g, "\n")
+      .replace(/^([ \t]*[A-D][.):])(?=\S)/gm, "$1 ")
+      .trim();
     if (!normalized) return null;
 
     // Strip optional leading "Câu 1:" / "Bài 2." prefix cleanly
-    const stripped = normalized.replace(/^(?:câu|bài|question)\s*\d+\s*[:.)\-]\s*/i, "");
+    let stripped = normalized.replace(/^(?:câu|bài|question)\s*\d+\s*[:.)\-]\s*/i, "");
+
+    // When scanning slides, prefer one marker per line over e.g. "C." in a formula.
+    let lineMarkers = false;
+    if (fromOcr) {
+      const rows = Array.from(stripped.matchAll(/^[ \t]*([A-D€])(?:[.):][ \t]*|[ \t]+)/gim));
+      const sequence = rows.map(row => row[1].toUpperCase()).join("");
+      if (sequence === "AB€D") stripped = stripped.replace(/^([ \t]*)€(?=[.):])/m, "$1C");
+      lineMarkers = ["AB", "ABC", "ABCD", "AB€D"].includes(sequence);
+      if (!lineMarkers && rows.length >= 2) return null;
+    }
 
     // Match candidate option markers at start-of-line or preceded by whitespace
-    const markerRe = /(?:^|[\n\r]|\s{2,}|\s)([A-Da-d])\s*([.):])\s+/g;
+    const markerRe = lineMarkers
+      ? /^[ \t]*([A-D])(?:[.):][ \t]*|[ \t]+)/gim
+      : /(?:^|[\n\r]|\s{2,}|\s)([A-Da-d])\s*([.):])\s+/g;
     const allHits = [];
     let m;
     while ((m = markerRe.exec(stripped)) !== null) {
@@ -443,7 +459,7 @@
     if (monotonic.length < 2) {
       // Check if it is a standalone True/False statement
       const lower = stripped.toLowerCase();
-      if (/\b(?:đúng\s+hay\s+sai|đúng\s*\/\s*sai|true\s+or\s+false)\b/.test(lower)) {
+      if ((!fromOcr || !allHits.length) && /(?:^|[^\p{L}])(?:đúng\s+hay\s+sai|đúng\s*\/\s*sai|true\s+or\s+false)\b/u.test(lower)) {
         return {
           question: stripped,
           questionType: "true_false",
@@ -457,6 +473,7 @@
     }
 
     const stem = stripped.slice(0, monotonic[0].markerStart).trim();
+    if (fromOcr && (!stem || monotonic.length !== allHits.length)) return null;
     const parsedOptions = [];
     for (let j = 0; j < monotonic.length; j++) {
       const start = monotonic[j].bodyStart;
@@ -483,6 +500,9 @@
       detectedType = "multi_choice";
     }
 
+    if (fromOcr && !detectedType) {
+      detectedType = /chọn\s+(?:tất cả|nhiều)\s+/i.test(stem) ? "multi_choice" : "single_choice";
+    }
     return {
       question: stem || stripped,
       questionType: detectedType,
@@ -493,6 +513,10 @@
   function applyQuickPaste(rawText) {
     const parsed = parsePastedMcq(rawText);
     if (!parsed) return;
+    fillQuestion(parsed);
+  }
+
+  function fillQuestion(parsed) {
     $("choice-question").value = parsed.question;
     updateNegationWarning();
     if (parsed.questionType) {
@@ -503,6 +527,30 @@
       renderOptionsEditor();
     }
     showBanner("form-error-box", "");
+  }
+
+  function applyOcrText(text, reviewed) {
+    if (state.inFlight) return "Hãy đợi suy luận xong trước khi nhập đề khác.";
+    const parsed = parsePastedMcq(text, true);
+    const options = parsed?.options || [];
+    if (options.length < 2 || options.some(opt => !opt.text) ||
+        new Set(options.map(opt => opt.text.toLowerCase())).size !== options.length ||
+        (!reviewed && options.length < 4 && parsed.questionType !== "true_false")) {
+      return "Kiểm tra nhãn và nội dung từng phương án hoặc khoanh lại vùng đề.";
+    }
+    if (!reviewed && /\d\s*(?:[kmM]?[QO]|[hH]s)(?!\p{L})/u.test(text)) {
+      return "Kiểm tra lại ký hiệu đơn vị trên ảnh, nhất là Ω và µs.";
+    }
+    archiveCurrentResult();
+    resetResultPanelOnFailure("Đã điền đề mới. Kiểm tra rồi nhấn Chạy PC-TAARAG.");
+    setPill($("run-status-pill"), "Chưa chạy", "pill-neutral");
+    showBanner("result-error-box", "");
+    $("quick-paste-input").value = [
+      parsed.question, ...options.map(opt => opt.label + ". " + opt.text)
+    ].join("\n");
+    fillQuestion(parsed);
+    setMascotState("idle", "Đề mới đã sẵn sàng.");
+    return "";
   }
 
   // ---------------- In-Tab Figure Zoom Modal ----------------
@@ -1373,6 +1421,7 @@
 
     // Global Combat Hotkeys
     document.addEventListener("keydown", function (ev) {
+      if ($("ocr-crop").open) return;
       if (ev.key === "Escape") {
         if (!$("figure-modal").classList.contains("hidden")) {
           ev.preventDefault();
@@ -1406,6 +1455,7 @@
 
   window.__PC_TAARAG_DEMO__ = {
     parsePastedMcq: parsePastedMcq,
+    applyOcrText: applyOcrText,
     setMascotState: setMascotState,
     toggleMascotVisibility: toggleMascotVisibility,
     getStateSummary: function () {

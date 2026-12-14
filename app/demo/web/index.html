@@ -71,7 +71,11 @@
           </div>
 
           <div class="quick-paste-box">
-            <label for="quick-paste-input">Dán nhanh cả đề + A/B/C/D (<kbd>Ctrl+V</kbd> tự tách tăng dần A→B→C→D)</label>
+            <div class="quick-paste-heading">
+              <label for="quick-paste-input">Dán đề và đáp án hoặc ảnh đề (<kbd>Ctrl+V</kbd>)</label>
+              <button id="ocr-open-image" type="button" class="btn btn-ghost btn-xs">Mở ảnh</button>
+              <input id="ocr-file" type="file" accept="image/png,image/jpeg,image/webp" hidden />
+            </div>
             <textarea id="quick-paste-input" class="input textarea quick-paste-textarea" rows="2" spellcheck="false" placeholder="Dán nguyên khối câu hỏi kèm A. ... B. ... C. ... D. ... vào đây để tự điền tức thì…"></textarea>
           </div>
 
@@ -100,9 +104,19 @@
           <button id="btn-clear-form" type="button" class="btn btn-ghost">
             Câu mới trống
           </button>
-          <button id="btn-stop-inference" type="button" class="btn btn-ghost" disabled>
-            Dừng suy luận
-          </button>
+          <div class="scan-actions">
+            <button id="btn-stop-inference" type="button" class="btn btn-ghost" disabled>
+              Dừng suy luận
+            </button>
+            <button id="btn-enable-ocr" type="button" class="btn btn-ocr" aria-haspopup="dialog" title="Chọn thẻ Google Meet rồi khoanh câu hỏi và các phương án">
+              Bật OCR
+            </button>
+          </div>
+        </div>
+        <div class="ocr-controls">
+          <strong id="ocr-linked" hidden>Đang chia sẻ</strong>
+          <span id="ocr-status" role="status">Chọn thẻ Meet một lần. Mỗi câu mới, bấm Quét đề tiếp rồi khoanh vùng đề và đáp án.</span>
+          <button id="ocr-stop" class="btn btn-ghost btn-xs" type="button" hidden>Ngừng chia sẻ</button>
         </div>
         <p class="shortcut-note">
           Phím tắt: <kbd>Ctrl</kbd>+<kbd>Enter</kbd> chạy · <kbd>Alt+1</kbd> 1 đáp án · <kbd>Alt+2</kbd> Nhiều đáp án · <kbd>Alt+3</kbd> Đúng/Sai · <kbd>Esc</kbd> đóng hộp thoại phóng to.
@@ -222,6 +236,31 @@
     </div>
   </div>
 
+  <dialog id="ocr-crop" aria-labelledby="ocr-title" aria-describedby="ocr-info">
+    <div class="ocr-toolbar">
+      <strong id="ocr-title">Khoanh câu hỏi và các phương án</strong>
+        <div class="scan-actions">
+          <button type="button" class="btn btn-ocr btn-xs" id="ocr-refresh" hidden>Lấy ảnh mới</button>
+          <button type="button" class="btn btn-ghost btn-xs" id="ocr-close">Đóng (Esc)</button>
+        </div>
+    </div>
+    <div class="ocr-surface">
+      <canvas id="ocr-frame" aria-label="Kéo để chọn vùng chữ, thả chuột để nhận dạng"></canvas>
+    </div>
+    <div class="ocr-toolbar">
+      <span id="ocr-info" role="status">Thả chuột để tự điền đề.</span>
+      <div class="scan-actions">
+        <button type="button" id="ocr-stop-crop" class="btn btn-ghost btn-xs" hidden>Ngừng chia sẻ</button>
+        <button type="button" id="ocr-full" class="btn btn-ocr">Quét cả ảnh</button>
+      </div>
+    </div>
+    <div id="ocr-correction" hidden>
+      <label for="ocr-revised">Đối chiếu với ảnh. Viết mỗi phương án trên một dòng, bắt đầu bằng A. B. C. D.</label>
+      <textarea class="input textarea" id="ocr-revised" spellcheck="false" rows="6"></textarea>
+      <button class="btn btn-primary" id="ocr-accept" type="button">Xác nhận và điền</button>
+    </div>
+  </dialog>
   <script src="/assets/app.js" defer></script>
+  <script type="module" src="/assets/ocr/ocr.js"></script>
 </body>
 </html>

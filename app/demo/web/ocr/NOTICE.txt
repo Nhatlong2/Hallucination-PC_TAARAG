@@ -1,0 +1,11 @@
+Offline Vietnamese OCR for PC-TAARAG
+
+tesseract-core-simd-lstm.js and tesseract-core-simd-lstm.wasm are unmodified
+files from tesseract.js-core 6.1.2 (Apache-2.0).
+https://github.com/naptha/tesseract.js-core
+
+vie.traineddata comes from tesseract-ocr/tessdata_fast (Apache-2.0).
+https://github.com/tesseract-ocr/tessdata_fast
+This is the same Vietnamese model as the previously audited desktop OCR.
+
+See Apache-2.0.txt and Leptonica.txt for license terms.

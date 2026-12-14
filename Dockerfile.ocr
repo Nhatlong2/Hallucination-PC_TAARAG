@@ -1,0 +1,8 @@
+FROM nhatlong12cc/pc-taarag-app@sha256:25237ee10f264351b4d8e22c1b0430b209e8a19328f9073fba6eb785d8899764
+
+ARG SOURCE_REVISION
+LABEL org.opencontainers.image.source="https://github.com/Nhatlong2/Hallucination-PC_TAARAG" \
+      org.opencontainers.image.revision="${SOURCE_REVISION}" \
+      org.opencontainers.image.version="2.0.1-l40s-hybrid-ocr"
+
+COPY --chown=appuser:appuser app/demo /app/demo

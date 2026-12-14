@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Localhost Web Demo Server for PC-TAARAG (AI4Industry Challenge 2026).
 
-Serves the Vietnamese 3-tab demo UI (``Chọn đáp án``, ``Đúng/Sai``, ``Tính toán``) on
-the SAME origin as ``GET /health`` and ``POST /predict`` using Python's stdlib
-``ThreadingHTTPServer`` (zero extra web dependencies, zero CDN assets, zero neural
-parameters).
+Serves the demo and its offline browser OCR worker on the same origin as
+``GET /health`` and ``POST /predict``. Captured frames stay in the browser.
 
 Design guarantees:
 - ``demo/`` is excluded from the official BTC submission package by
@@ -24,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import math
 import os
@@ -194,16 +193,44 @@ def _resolve_model_dir(
             return p
     return models_dir / preferred_names[0]
 
+# These bytes correspond to the audited Vietnamese LSTM in the OCR manifest.
+OCR_RAW_PARAMETERS = 418_314
+OCR_SHA256 = {
+    "ocr/vie.traineddata": "79df64caf7bcfb2a27df5042ecb6121e196eada34da774956995747636d5bfa1",
+    "ocr/tesseract-core-simd-lstm.js": (
+        "be3504705d7111d1d1f3f7f9dff326c26d334031ede36e31c4d3cf883027e982"
+    ),
+    "ocr/tesseract-core-simd-lstm.wasm": (
+        "187d76742dfc0d8929f0b49a619f145bb6370730776c7bd0d3e20c6b2098808d"
+    ),
+}
+OCR_WORKER_PATH = "/assets/ocr/recognizer.worker.js"
+OCR_WORKER_CSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'"
+
 ALLOWED_STATIC_FILES: dict[str, tuple[str, str]] = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/assets/styles.css": ("styles.css", "text/css; charset=utf-8"),
     "/assets/app.js": ("app.js", "application/javascript; charset=utf-8"),
+    "/assets/ocr/ocr.js": ("ocr/ocr.js", "text/javascript; charset=utf-8"),
+    "/assets/ocr/recognition.js": ("ocr/recognition.js", "text/javascript; charset=utf-8"),
+    OCR_WORKER_PATH: ("ocr/recognizer.worker.js", "text/javascript; charset=utf-8"),
+    "/assets/ocr/tesseract-core-simd-lstm.js": (
+        "ocr/tesseract-core-simd-lstm.js",
+        "text/javascript; charset=utf-8",
+    ),
+    "/assets/ocr/tesseract-core-simd-lstm.wasm": (
+        "ocr/tesseract-core-simd-lstm.wasm",
+        "application/wasm",
+    ),
+    "/assets/ocr/vie.traineddata": ("ocr/vie.traineddata", "application/octet-stream"),
 }
 
 STRICT_CSP_HEADER = (
     "default-src 'self'; "
     "script-src 'self'; "
+    "worker-src 'self'; "
+    "media-src 'self' blob:; "
     "style-src 'self'; "
     "img-src 'self' data:; "
     "connect-src 'self'; "
@@ -633,6 +660,9 @@ def _make_demo_handler(
             self.send_header("X-Content-Type-Options", "nosniff")
             if csp:
                 self.send_header("Content-Security-Policy", STRICT_CSP_HEADER)
+                self.send_header(
+                    "Permissions-Policy", "display-capture=(self), camera=(), microphone=()"
+                )
             if extra_headers:
                 for k, v in extra_headers.items():
                     self.send_header(k, v)
@@ -834,11 +864,22 @@ def _make_demo_handler(
                 if not target.is_file():
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Static asset not found"})
                     return
+                content = target.read_bytes()
+                expected = OCR_SHA256.get(rel_name)
+                if expected and hashlib.sha256(content).hexdigest() != expected:
+                    self._send_json(
+                        HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "OCR asset integrity failure"}
+                    )
+                    return
                 self._send_bytes(
                     HTTPStatus.OK,
-                    target.read_bytes(),
+                    content,
                     mime,
                     csp=(path in {"/", "/index.html"}),
+                    extra_headers=(
+                        {"Content-Security-Policy": OCR_WORKER_CSP}
+                        if path == OCR_WORKER_PATH else None
+                    ),
                 )
                 return
 
@@ -848,9 +889,12 @@ def _make_demo_handler(
             path = urllib.parse.urlsplit(self.path).path
             if shared_web:
                 requested = self.headers.get("X-PC-TAARAG-Profile-Id", "").strip()
-                if path == "/api/demo/config" or (
-                    requested and requested != DEFAULT_DEMO_PIPELINE_PROFILE_ID
-                ):
+                fixed_profile = (
+                    pipeline_router.active_profile_id
+                    if pipeline_router is not None
+                    else DEFAULT_DEMO_PIPELINE_PROFILE_ID
+                )
+                if path == "/api/demo/config" or (requested and requested != fixed_profile):
                     self.close_connection = True
                     self._send_json(HTTPStatus.FORBIDDEN, {"error": "Fixed competition profile"})
                     return
@@ -980,6 +1024,30 @@ def _make_demo_handler(
     return _DemoHandler
 
 
+def _with_browser_ocr(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Include the same audited LSTM once, even with a combined deployment manifest."""
+    revision = OCR_SHA256["ocr/vie.traineddata"]
+    if not entries:
+        return entries
+    # A combined audit can refer to these same weights by their previous desktop name.
+    other = [entry for entry in entries if entry.get("revision") != revision]
+    traineddata = WEB_DIR / "ocr/vie.traineddata"
+    verified = (
+        traineddata.is_file() and hashlib.sha256(traineddata.read_bytes()).hexdigest() == revision
+    )
+    browser_ocr = {
+        "component": "browser_ocr",
+        "model_name": "tesseract-ocr/tessdata_fast/vie",
+        "revision": revision,
+        "is_neural": True,
+        "estimated_raw_stored_parameters": OCR_RAW_PARAMETERS,
+        "quantization_runtime": "int8",
+        "license": "Apache-2.0",
+        "verification_status": "VERIFIED_LOCAL" if verified else "OCR_CHECK_REQUIRED",
+    }
+    return [*other, browser_ocr]
+
+
 def _build_judge_audit_payload(
     *,
     manifest_path: Path | None,
@@ -997,10 +1065,13 @@ def _build_judge_audit_payload(
             raw = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
             max_allowed = int(raw.get("max_allowed_parameters", MAX_ALLOWED_PARAMETERS))
             manifest_ver = str(raw.get("manifest_version", manifest_ver))
-            for entry in raw.get("components", []):
-                if not isinstance(entry, dict):
-                    continue
-                p_raw = int(entry.get("estimated_raw_stored_parameters") or 0)
+            entries = [entry for entry in raw.get("components", []) if isinstance(entry, dict)]
+            for entry in _with_browser_ocr(entries):
+                p_raw = int(
+                    entry.get("estimated_raw_stored_parameters")
+                    or entry.get("raw_stored_parameters")
+                    or 0
+                )
                 if entry.get("is_neural", True):
                     total_raw += p_raw
                 models_out.append(
@@ -1015,15 +1086,20 @@ def _build_judge_audit_payload(
                         "verification_status": str(entry.get("verification_status", "")),
                     }
                 )
-        except Exception:  # noqa: BLE001
-            pass
+        except (OSError, TypeError, ValueError, AttributeError):
+            # A partial manifest must never pass the parameter audit.
+            models_out.clear()
+            total_raw = 0
     fig_count = len(list(figures_dir.glob("*.png"))) if figures_dir.is_dir() else 0
     total_b = round(total_raw / 1_000_000_000, 6)
     allowed_lics = {"apache-2.0", "mit"}
     all_lic_ok = all(
         (m["license"].strip().lower() in allowed_lics) for m in models_out if m["is_neural"]
     )
-    passed = bool(models_out) and total_raw <= max_allowed and all_lic_ok and offline_locked
+    ocr_ok = all(m["verification_status"] != "OCR_CHECK_REQUIRED" for m in models_out)
+    passed = (
+        bool(models_out) and total_raw <= max_allowed and all_lic_ok and offline_locked and ocr_ok
+    )
     return {
         "status": "PASS" if passed else "CHECK_REQUIRED",
         "passed": passed,
@@ -1090,6 +1166,9 @@ def _read_manifest_param_summary(manifest_path: Path) -> dict[str, Any]:
                     raw.get("max_allowed_parameters", MAX_ALLOWED_PARAMETERS)
                 )
                 neural = [entry for entry in raw.get("components", []) if entry.get("is_neural")]
+                if neural:
+                    neural = _with_browser_ocr(neural)
+                    summary["demo_added_neural_parameters"] = OCR_RAW_PARAMETERS
                 for entry in neural:
                     if entry.get("component") == "main_reasoning_agent":
                         summary["checkpoint_model_id"] = entry["model_name"]
@@ -1098,18 +1177,25 @@ def _read_manifest_param_summary(manifest_path: Path) -> dict[str, Any]:
                     entry.get("verification_status") == "VERIFIED_LOCAL" for entry in neural
                 ):
                     summary["verified_raw_parameters"] = sum(
-                        int(entry["estimated_raw_stored_parameters"]) for entry in neural
+                        int(
+                            entry.get("estimated_raw_stored_parameters")
+                            or entry["raw_stored_parameters"]
+                        )
+                        for entry in neural
                     )
-        except Exception:  # noqa: BLE001
-            pass
+        except (OSError, KeyError, TypeError, ValueError, AttributeError):
+            summary["verified_raw_parameters"] = None
     recheck = REPO_ROOT / "docs/implementation/reports/M0-T04-param-audit.json"
     if manifest_path.name == "parameter_manifest.stack_b.json" and recheck.is_file():
         try:
             data = json.loads(recheck.read_text(encoding="utf-8-sig"))
             if data.get("compliant_raw") is True:
-                summary["verified_raw_parameters"] = int(data["total_raw_stored_parameters"])
-        except Exception:  # noqa: BLE001
-            pass
+                summary["verified_raw_parameters"] = (
+                    int(data["total_raw_stored_parameters"])
+                    + summary["demo_added_neural_parameters"]
+                )
+        except (OSError, KeyError, TypeError, ValueError, AttributeError):
+            return summary
     return summary
 
 
@@ -1297,7 +1383,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     rr_path = args.reranker_model_path or _resolve_model_dir(
         models_dir,
         ("Vietnamese_Reranker", "bge-reranker-v2-m3"),
-        ("/models/Vietnamese_Reranker", "/models/bge-reranker-v2-m3", "frozen_models/bge-reranker-v2-m3"),
+        (
+            "/models/Vietnamese_Reranker",
+            "/models/bge-reranker-v2-m3",
+            "frozen_models/bge-reranker-v2-m3",
+        ),
     )
     log_dir = args.log_dir or (Path("/logs") if Path("/logs").exists() else Path("logs"))
 

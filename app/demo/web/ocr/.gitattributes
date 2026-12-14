@@ -1,0 +1,3 @@
+tesseract-core-simd-lstm.js -text
+*.wasm binary
+*.traineddata binary
