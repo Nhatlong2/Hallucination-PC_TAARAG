@@ -1,0 +1,47 @@
+# One runtime image. The three sources are content-addressed build inputs only.
+FROM nhatlong12cc/pc-taarag-models:ft-v2-vn-v4@sha256:1927a55e9e43fd8273a7731b108838cbc31481a844b017ddaef250077adc89df AS assets
+FROM nhatlong12cc/pc-taarag-app:2.0.2-l40s-hybrid-ocr@sha256:04dc9732f7f7c66431977b5a6e9c5b9eb5504b964553cae587ff58eb13931754 AS web
+FROM vllm/vllm-openai:v0.34.0@sha256:cf5b2fdd087eb4f6d261736967cc5cde974bd22ff4df50365f8fa419b6b4c484 AS bundled
+
+# Separate weight layers so changing the launcher never repacks the models.
+COPY --from=assets /models/Qwen3-4B-Instruct-2507-ft-v2 /models/Qwen3-4B-Instruct-2507-ft-v2
+COPY --from=assets /models/Vietnamese_Embedding /models/Vietnamese_Embedding
+COPY --from=assets /models/Vietnamese_Reranker /models/Vietnamese_Reranker
+COPY --from=assets /models/parameter_manifest.json /models/parameter_manifest.json
+COPY --from=assets /data/index /data/index
+COPY --from=assets /assets.sha256 /assets.sha256
+
+FROM bundled AS runtime
+
+# Keep the original CUDA/vLLM environment. Only the preflight and web processes
+# use the application image's CPython 3.11, site-packages and PyTorch libraries.
+COPY --from=web /usr/local/ /opt/pc-taarag/
+COPY --from=web --chown=0:0 /app/ /app/
+ENV HOME=/home/pc-taarag \
+    PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
+    HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 \
+    VLLM_NO_USAGE_STATS=1 VLLM_DO_NOT_TRACK=1 DO_NOT_TRACK=1 TOKENIZERS_PARALLELISM=false \
+    PC_TAARAG_ENV=competition PC_TAARAG_TOOL_MODE=real PC_TAARAG_HW_PROFILE=TIER_HIGH \
+    PC_TAARAG_LLM_ENGINE=vllm PC_TAARAG_CONFIG=/app/configs/competition_ft_v2.yaml \
+    PC_TAARAG_FIGURES_DIR=/app/assets/figures PC_TAARAG_MASCOT_DIR=/app/assets/mascot \
+    PC_TAARAG_BTC_WEB=1 PC_TAARAG_DEMO_PROFILE=adaptive_fast_path_additive \
+    PC_TAARAG_FAST_PATH_RERANK_THRESHOLD=0.45 PARAMETER_MANIFEST=/models/parameter_manifest.json \
+    LLM_BASE_URL=http://127.0.0.1:8000/v1 SERVED_MODEL_NAME=main-agent
+
+WORKDIR /app
+RUN set -eu; \
+    if ! getent passwd 1000 >/dev/null; then useradd -M -u 1000 -d "$HOME" pc-taarag; fi; \
+    install -d -m 0750 -o 1000 -g 1000 "$HOME" /logs; \
+    ln -s "$(command -v vllm)" /opt/pc-taarag/vllm; \
+    /opt/pc-taarag/bin/python3.11 -I -c "import sqlite3, ssl, sys; assert sys.prefix == '/opt/pc-taarag'"
+
+LABEL org.opencontainers.image.source="https://github.com/Nhatlong2/Hallucination-PC_TAARAG" \
+      org.opencontainers.image.version="2.1.0-l40s"
+USER 1000:1000
+RUN /opt/pc-taarag/bin/python3.11 -c "from demo.server import WEB_DIR, OCR_SHA256; from hashlib import sha256; assert all(sha256((WEB_DIR / k).read_bytes()).hexdigest() == digest for k, digest in OCR_SHA256.items())"
+COPY app/scripts/allinone.py /app/scripts/allinone.py
+EXPOSE 8080
+HEALTHCHECK --interval=15s --timeout=8s --start-period=10m --retries=8 \
+    CMD ["/opt/pc-taarag/bin/python3.11", "-I", "/app/scripts/allinone.py", "healthcheck"]
+ENTRYPOINT ["/opt/pc-taarag/bin/python3.11", "-I", "-u", "/app/scripts/allinone.py"]
+CMD ["serve"]
