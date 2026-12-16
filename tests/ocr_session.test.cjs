@@ -10,10 +10,13 @@ test("OCR keeps the same source through close, refresh, delayed video and retry"
   function get(id) {
     if (!controls.has(id)) {
       controls.set(id, Object.assign(new EventTarget(), {
-        classList: { toggle() {}, remove() {} }, dataset: {}, open: false,
+        classList: { add() {}, toggle() {}, remove() {} }, dataset: {}, open: false,
         showModal() { this.open = true; },
         close() { this.open = false; this.dispatchEvent(new Event("close")); },
-        getContext() { return { fillRect() {}, drawImage() {} }; },
+        focus() {},
+        getContext() {
+          return { fillRect() {}, drawImage() {}, getImageData: () => ({ data: new Uint8ClampedArray(4) }) };
+        },
       }));
     }
     return controls.get(id);
@@ -39,8 +42,22 @@ test("OCR keeps the same source through close, refresh, delayed video and retry"
     getElementById: get,
     createElement: name => name === "video" ? player : get("snapshot"),
   });
+  const gridText = "Chọn một đáp án.\nA. Một\nB. Hai\nC. Ba\nD. Bốn";
+  const fills = [];
+  global.Worker = class {
+    postMessage() {
+      queueMicrotask(() => this.onmessage({ data: { text: gridText, requiresReview: true } }));
+    }
+    terminate() {}
+  };
   global.window = Object.assign(new EventTarget(), {
-    __PC_TAARAG_DEMO__: { getStateSummary: () => ({ inFlight: false }) },
+    __PC_TAARAG_DEMO__: {
+      getStateSummary: () => ({ inFlight: false }),
+      applyOcrText(text, reviewed) {
+        fills.push({ text, reviewed });
+        return "";
+      },
+    },
   });
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: {
     mediaDevices: { async getDisplayMedia() { requests++; return source; } },
@@ -58,7 +75,15 @@ test("OCR keeps the same source through close, refresh, delayed video and retry"
   await settle();
   await deliver();
   assert.equal(picker.open, true);
-  click("ocr-close");
+  // A valid-looking fallback with uncertain glyphs still needs user review.
+  click("ocr-full");
+  await settle();
+  assert.deepEqual(fills, []);
+  assert.equal(get("ocr-correction").hidden, false);
+  assert.equal(get("ocr-revised").value, gridText);
+  click("ocr-accept");
+  assert.deepEqual(fills, [{ text: gridText, reviewed: true }]);
+  assert.equal(picker.open, false);
   click("btn-clear-form");
   click("btn-enable-ocr");
   await deliver(0);

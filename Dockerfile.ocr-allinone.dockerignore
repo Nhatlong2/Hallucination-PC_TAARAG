@@ -1,0 +1,8 @@
+**
+!app/
+!app/demo/
+!app/demo/web/
+!app/demo/web/ocr/
+!app/demo/web/ocr/ocr.js
+!app/demo/web/ocr/recognition.js
+!app/demo/web/ocr/recognizer.worker.js

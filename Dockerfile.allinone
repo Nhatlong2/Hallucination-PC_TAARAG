@@ -17,6 +17,7 @@ FROM bundled AS runtime
 # use the application image's CPython 3.11, site-packages and PyTorch libraries.
 COPY --from=web /usr/local/ /opt/pc-taarag/
 COPY --from=web --chown=0:0 /app/ /app/
+COPY app/demo/web/ocr/ocr.js app/demo/web/ocr/recognition.js app/demo/web/ocr/recognizer.worker.js /app/demo/web/ocr/
 ENV HOME=/home/pc-taarag \
     PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 \
@@ -36,7 +37,7 @@ RUN set -eu; \
     /opt/pc-taarag/bin/python3.11 -I -c "import sqlite3, ssl, sys; assert sys.prefix == '/opt/pc-taarag'"
 
 LABEL org.opencontainers.image.source="https://github.com/Nhatlong2/Hallucination-PC_TAARAG" \
-      org.opencontainers.image.version="2.1.0-l40s"
+      org.opencontainers.image.version="2.1.1-l40s"
 USER 1000:1000
 RUN /opt/pc-taarag/bin/python3.11 -c "from demo.server import WEB_DIR, OCR_SHA256; from hashlib import sha256; assert all(sha256((WEB_DIR / k).read_bytes()).hexdigest() == digest for k, digest in OCR_SHA256.items())"
 COPY app/scripts/allinone.py /app/scripts/allinone.py

@@ -1,0 +1,5 @@
+# Reuse the verified All-in-One runtime and replace only the browser OCR code.
+FROM nhatlong12cc/pc-taarag-allinone:2.1.0-l40s@sha256:04a1e2a04b831f893602b40e8e19d00cfa72b78a79dfaaa1f4d354435866ffff
+
+COPY --link --chown=0:0 --chmod=0644 app/demo/web/ocr/ocr.js app/demo/web/ocr/recognition.js app/demo/web/ocr/recognizer.worker.js /app/demo/web/ocr/
+LABEL org.opencontainers.image.version="2.1.1-l40s"

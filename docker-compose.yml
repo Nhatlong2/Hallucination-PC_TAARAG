@@ -1,5 +1,5 @@
 # PC-TAARAG • One Linux/AMD64 image for NVIDIA L40S
-# Docker Hub release 2.1.0-l40s | FT-V2 BF16 + browser OCR
+# Docker Hub release 2.1.1-l40s | FT-V2 BF16 + browser OCR 2x2
 # Stop the previous deployment before using port 9015.
 # From this directory run: docker compose up -d
 # Wait for healthy, then open http://localhost:9015/
@@ -19,12 +19,12 @@ x-gpu: &gpu
     reservations:
       devices:
         - driver: nvidia
-          count: 1
+          device_ids: ["${GPU_ID:-0}"]
           capabilities: [gpu]
 
 services:
   pc-taarag:
-    image: nhatlong12cc/pc-taarag-allinone:2.1.0-l40s@sha256:04a1e2a04b831f893602b40e8e19d00cfa72b78a79dfaaa1f4d354435866ffff
+    image: nhatlong12cc/pc-taarag-allinone:2.1.1-l40s@sha256:9faf0ce95d6086781cd93fca31d479f2b2cad5a300c0d38e586ec074a5fb6f60
     platform: linux/amd64
     pull_policy: missing
     init: true
@@ -32,7 +32,12 @@ services:
     stop_grace_period: 45s
     deploy: *gpu
     shm_size: 4gb
-    networks: [frontend]
+    networks:
+      frontend:
+        gw_priority: 1
+      tunnel-net:
+        aliases:
+          - "${BTC_TUNNEL_ALIAS:-hallucination-pc-taarag-ai4i-9015}"
     ports:
       - "9015:8080"
     security_opt: ["no-new-privileges:true"]
@@ -65,6 +70,9 @@ networks:
     driver: bridge
     driver_opts:
       com.docker.network.bridge.enable_ip_masquerade: "false"
+  tunnel-net:
+    external: true
+    name: tunnel-net
 
 volumes:
   audit-l40s:

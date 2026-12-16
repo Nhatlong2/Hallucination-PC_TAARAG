@@ -28,7 +28,7 @@ export const recognition = (() => {
     if (!worker) worker = new Worker(new URL("./recognizer.worker.js", import.meta.url));
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => finish(new Error("Quét quá lâu. Hãy thu nhỏ vùng chọn.")), 20000);
-      function finish(error, text) {
+      function finish(error, text, requiresReview = false) {
         clearTimeout(timeout);
         running = null;
         if (error) {
@@ -36,14 +36,14 @@ export const recognition = (() => {
           worker = null;
           reject(error);
         } else {
-          resolve({ text, ms: performance.now() - start });
+          resolve({ text, requiresReview, ms: performance.now() - start });
         }
       }
       running = finish;
       worker.onerror = () => finish(new Error("Không mở được OCR. Hãy tải lại trang bằng Chrome hoặc Edge."));
       worker.onmessage = event => {
-        const { text, error } = event.data;
-        finish(error ? new Error(error) : null, text);
+        const { text, error, requiresReview } = event.data;
+        finish(error ? new Error(error) : null, text, requiresReview);
       };
       worker.postMessage({ rgba, width, height }, [rgba.buffer]);
     });

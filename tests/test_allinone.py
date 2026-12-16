@@ -13,11 +13,22 @@ import yaml
 from app.scripts import allinone
 
 ROOT = Path(__file__).resolve().parents[1]
+ALLINONE_IMAGE = "nhatlong12cc/pc-taarag-allinone"
+OCR_BASE = (
+    f"{ALLINONE_IMAGE}:2.1.0-l40s"
+    "@sha256:04a1e2a04b831f893602b40e8e19d00cfa72b78a79dfaaa1f4d354435866ffff"
+)
+OCR_PATH = "app/demo/web/ocr/"
+OCR_SOURCES = {OCR_PATH + name for name in ("ocr.js", "recognition.js", "recognizer.worker.js")}
 
 
 @pytest.fixture(scope="module")
-def service() -> dict[str, Any]:
-    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+def compose() -> dict[str, Any]:
+    return yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+
+
+@pytest.fixture(scope="module")
+def service(compose: dict[str, Any]) -> dict[str, Any]:
     assert len(compose["services"]) == 1
     return next(iter(compose["services"].values()))
 
@@ -33,10 +44,6 @@ def test_single_image_runs_from_compose_alone(service: dict[str, Any]) -> None:
     assert service["platform"] == "linux/amd64"
     assert not service["healthcheck"].get("disable")
     assert service["healthcheck"]["test"] not in ([], ["NONE"])
-    devices = service["deploy"]["resources"]["reservations"]["devices"]
-    assert len(devices) == 1
-    assert devices[0]["driver"] == "nvidia" and devices[0]["count"] == 1
-    assert "gpu" in devices[0]["capabilities"]
     for mount in service.get("volumes", []):
         if isinstance(mount, str):
             if ":" in mount:
@@ -49,6 +56,26 @@ def test_single_image_runs_from_compose_alone(service: dict[str, Any]) -> None:
             target = mount["target"]
         # A stale volume from the three-container release must not shadow the image.
         assert not target.startswith(("/models", "/data", "/app"))
+
+
+def test_btc_gpu_selection_and_tunnel(compose: dict[str, Any], service: dict[str, Any]) -> None:
+    devices = service["deploy"]["resources"]["reservations"]["devices"]
+    assert len(devices) == 1
+    device = devices[0]
+    assert device["driver"] == "nvidia"
+    assert "gpu" in device["capabilities"]
+    assert "count" not in device
+    assert device["device_ids"] == ["${GPU_ID:-0}"]
+    assert compose["networks"]["tunnel-net"] == {"external": True, "name": "tunnel-net"}
+    service_networks = service["networks"]
+    assert service_networks["tunnel-net"]["aliases"] == [
+        "${BTC_TUNNEL_ALIAS:-hallucination-pc-taarag-ai4i-9015}"
+    ]
+    assert service_networks["frontend"]["gw_priority"] > service_networks["tunnel-net"].get(
+        "gw_priority", 0
+    )
+    frontend = compose["networks"]["frontend"]
+    assert frontend["driver_opts"]["com.docker.network.bridge.enable_ip_masquerade"] == "false"
 
 
 def test_competition_profile_and_internal_llm(service: dict[str, Any]) -> None:
@@ -89,6 +116,23 @@ def test_build_uses_pinned_model_web_and_vllm_images() -> None:
     copies = [line for line in dockerfile.splitlines() if line.startswith("COPY ")]
     for asset in ("/models", "/data/index", "/assets.sha256", "/app"):
         assert any(asset in line and "--from=" in line for line in copies), asset
+    for asset in OCR_SOURCES:
+        assert any(asset in line for line in copies), asset
+
+
+def test_ocr_overlay_reuses_pinned_allinone(service: dict[str, Any]) -> None:
+    dockerfile = (ROOT / "Dockerfile.ocr-allinone").read_text(encoding="utf-8")
+    instructions = dockerfile.replace("\\\n", " ").splitlines()
+    copies = [line.split()[1:] for line in instructions if line.startswith("COPY ")]
+    bases = re.findall(r"(?im)^FROM\s+(?:--platform=\S+\s+)?(\S+)", dockerfile)
+    assert bases == [OCR_BASE]
+    assert re.search(r"(?im)^(?:RUN|ADD|ENTRYPOINT|CMD)\s", dockerfile) is None
+    copied = {asset for copy in copies for asset in copy[:-1] if not asset.startswith("--")}
+    assert copied == OCR_SOURCES
+    assert {copy[-1] for copy in copies} == {"/" + OCR_PATH}
+    tag = service["image"].split("@", 1)[0].rsplit(":", 1)[1]
+    assert tag != OCR_BASE.split("@", 1)[0].rsplit(":", 1)[1]
+    assert f'org.opencontainers.image.version="{tag}"' in dockerfile
 
 
 def test_llm_flags_and_runtime_isolation(monkeypatch: pytest.MonkeyPatch) -> None:

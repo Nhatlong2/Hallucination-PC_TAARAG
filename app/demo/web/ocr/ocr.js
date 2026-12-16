@@ -222,8 +222,10 @@ async function loadImage(blob) {
   }
 }
 
-function fill(text, reviewed = false) {
-  const warning = demo.applyOcrText(text, reviewed);
+function fill(text, reviewed = false, requiresReview = false) {
+  const warning = requiresReview
+    ? "Chưa đọc chắc cả bốn ô. Soát lại nhãn và nội dung hoặc khoanh lại vùng đề."
+    : demo.applyOcrText(text, reviewed);
   if (warning) {
     get("ocr-revised").value = text;
     get("ocr-correction").hidden = false;
@@ -258,7 +260,7 @@ async function scan(area) {
       message("Chưa thấy chữ. Kéo lại khung quanh đề và các phương án.", "error");
       return;
     }
-    fill(result.text);
+    fill(result.text, false, result.requiresReview);
   } catch (error) {
     if (current === operation && error.name !== "AbortError") message(error.message, "error");
   } finally {
